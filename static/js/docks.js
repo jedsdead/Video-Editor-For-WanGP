@@ -122,8 +122,11 @@ export class Docks {
     this.renderFloats();
     for (const p of this.panels) {
       const vis = this.visible(p.id);
-      if (vis && !p._visible) p.onShow && p.onShow();
-      if (!vis && p._visible) p.onHide && p.onHide();
+      // (a panel's own refresh failing, e.g. before a project is open, mustn't stop the editor from starting)
+      try {
+        if (vis && !p._visible) p.onShow && p.onShow();
+        if (!vis && p._visible) p.onHide && p.onHide();
+      } catch (error) { console.warn(`Video Editor: the ${p.title} panel couldn't refresh`, error); }
       p._visible = vis;
     }
     window.dispatchEvent(new Event("resize"));

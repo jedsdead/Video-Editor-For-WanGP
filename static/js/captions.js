@@ -9,6 +9,7 @@ import { el, toast, timecode, modal, debounce } from "./util.js";
 const MAX_LINE = 42;      // characters per caption line
 
 export function captionsTrack(create = false) {
+  if (!P()) return null;                 // (before a project is open: the panel can be showing at start-up)
   let tr = P().tracks.find(t => t.kind === "video" && t.captions);
   if (!tr && create) {
     tr = M.addTrack("video", false);
@@ -367,7 +368,7 @@ export class CaptionsPanel {
   }
 
   render() {
-    if (!this.node.isConnected) return;
+    if (!this.node.isConnected || !P()) return;   // drawn again once the project opens
     const tr = captionsTrack();
     this.burn.checked = !!tr && !tr.hidden;
     this.burn.disabled = !tr;
