@@ -586,14 +586,23 @@ export function removeTrack(trackId) {
   P().tracks = P().tracks.filter(t => t !== track);
 }
 
+// The part of a media item that goes onto the timeline: its in/out marks from the media bin's source viewer, or all of it
+export function markedRange(item) {
+  const d = Math.max(0, item?.duration || 0);
+  const a = Math.min(d, Math.max(0, Number(item?.markIn) || 0));
+  const b = item?.markOut != null ? Math.min(d, Math.max(0, Number(item.markOut))) : d;
+  return b - a >= frameDur() / 2 ? { a, b, marked: item.markIn != null || item.markOut != null } : { a: 0, b: d, marked: false };
+}
+
 export function newClipsForMedia(item, videoTrackId, audioTrackId, start) {
   const clips = [];
   const base = { mediaId: item.id, start, name: item.name, speed: 1, interp: "default", fadeIn: 0, fadeOut: 0, fadeInCurve: "linear", fadeOutCurve: "linear",
                  parentId: null, keys: {}, reverse: false };
-  const length = isStillKind(item.kind) ? DEFAULT_STILL : Math.max(frameDur(), item.duration || 0);
+  const range = isStillKind(item.kind) ? { a: 0, b: DEFAULT_STILL } : markedRange(item);
+  const inP = range.a, length = Math.max(range.a + frameDur(), range.b);
   const linkId = item.kind === "video" && item.has_audio ? uid("l") : null;
   if (item.kind === "video" || isStillKind(item.kind)) {
-    const clip = { ...base, id: uid("c"), trackId: videoTrackId, in: 0, out: length, linkId,
+    const clip = { ...base, id: uid("c"), trackId: videoTrackId, in: inP, out: length, linkId,
                    opacity: 1, scale: 1, x: 0, y: 0, rotation: 0, cropL: 0, cropR: 0, cropT: 0, cropB: 0, grade: defaultGrade() };
     clip.effects = [];
     if (item.kind === "title") { clip.title = defaultTitle(); clip.name = "Title"; }
@@ -601,7 +610,7 @@ export function newClipsForMedia(item, videoTrackId, audioTrackId, start) {
     clips.push(clip);
   }
   if (item.kind === "audio" || (item.kind === "video" && item.has_audio)) {
-    clips.push({ ...base, id: uid("c"), trackId: audioTrackId, in: 0, out: length, linkId, volume: 0 });
+    clips.push({ ...base, id: uid("c"), trackId: audioTrackId, in: inP, out: length, linkId, volume: 0 });
   }
   return clips;
 }

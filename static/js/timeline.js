@@ -379,18 +379,15 @@ export class Timeline {
     ctx.fillText(label, this.width - ctx.measureText(label).width - 8, geo.bottom - 11);
   }
 
-  // The selected clip under the playhead shows its own clock at the playhead: time into the clip (and, for media, the
-  // source file's own position), so scrubbing through it reads its frames directly.
+  // The selected clip under the playhead shows its own clock at the playhead (time into the clip, in the clock's
+  // timecode or frames), so scrubbing through it reads its frames directly.
   paintClipClock(ctx, rows) {
     const t = state.playhead, fps = M.fps();
     const clip = [...state.selection].map(id => M.getClip(id)).find(c => c && c.trackId && t >= c.start - 1e-6 && t < M.clipEnd(c) - 1e-6);
     if (!clip) return;
     const row = rows.find(r => r.track.id === clip.trackId);
     if (!row) return;
-    const tau = t - clip.start;
-    const item = P().media[clip.mediaId];
-    let text = `Clip ${clock(tau, fps)}`;
-    if (item && !M.isStill(clip)) text += `  ·  Source ${clock(M.srcTime(clip, tau), item.fps || fps)}`;
+    const text = clock(t - clip.start, fps);
     ctx.font = "11px Consolas, monospace"; ctx.textBaseline = "top";
     const w = ctx.measureText(text).width + 10;
     const px = this.x(t), y = this.rowY(row) + 18;
@@ -1225,7 +1222,8 @@ export class Timeline {
   mediaGhost(item, x, y) {
     let t = Math.max(0, this.t(x));
     const row = this.rowAt(y) || this.nearestRow(y);
-    const dur = M.isStillKind(item.kind) ? M.DEFAULT_STILL : item.duration || 1;
+    const marked = M.markedRange(item);
+    const dur = M.isStillKind(item.kind) ? M.DEFAULT_STILL : (marked.b - marked.a) || item.duration || 1;
     const s = this.snap(t, this.snapPoints());
     t = s.snapped ? s.t : M.snapFrame(t);
     const parts = [];

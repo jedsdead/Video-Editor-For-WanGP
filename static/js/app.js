@@ -727,6 +727,7 @@ function isTextEntry(target) {
 }
 function spaceToggles(e) {
   if (e.key !== " " || e.ctrlKey || e.metaKey || e.altKey || !P()) return false;
+  if (e.target?.closest?.(".source-viewer")) return false;   // the media bin's source viewer plays its own clip
   if (isTextEntry(e.target) || document.querySelector(".modal-backdrop")) return false;
   e.preventDefault(); e.stopPropagation();
   if (!e.repeat) {
@@ -980,18 +981,9 @@ async function main() {
   $("viewerZoom").onchange = (e) => { state.viewerZoom = e.target.value; try { localStorage.setItem("ve_viewer_zoom", state.viewerZoom); } catch (_) { /* ignore */ } app.playback.layout(); };
   $("viewerStage").addEventListener("scroll", () => bus.emit("viewer-layout"));
   bus.on("playstate", (playing) => { $("playIcon").innerHTML = playing ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4v16l13-8z"/>'; });
-  // the viewer's clocks: the timeline's, and the selected clip's own while the playhead is over it
-  const clipClock = () => {
-    const t = state.playhead, fps = M.fps(), box = $("tcClip");
-    const clip = [...state.selection].map(id => M.getClip(id)).find(c => c && c.trackId && t >= c.start - 1e-6 && t < M.clipEnd(c) - 1e-6);
-    if (!clip) { box.textContent = ""; box.style.display = "none"; return; }
-    const item = P().media[clip.mediaId], tau = t - clip.start;
-    box.style.display = "";
-    box.textContent = `Clip ${clock(tau, fps)}` + (item && !M.isStill(clip) ? ` · Src ${clock(M.srcTime(clip, tau), item.fps || fps)}` : "");
-  };
-  const clocks = () => { $("tcCurrent").textContent = clock(state.playhead, M.fps()); $("tcDuration").textContent = clock(M.timelineEnd(), M.fps()); clipClock(); };
+  // the viewer's clocks (the selected clip's own shows on the clip, in the timeline)
+  const clocks = () => { $("tcCurrent").textContent = clock(state.playhead, M.fps()); $("tcDuration").textContent = clock(M.timelineEnd(), M.fps()); };
   bus.on("time", clocks);
-  bus.on("selection", clipClock);
   bus.on("toggle-clock", () => {
     setClockMode(clockMode_() === "frames" ? "tc" : "frames");
     clocks();
