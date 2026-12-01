@@ -147,8 +147,9 @@ export async function openGenerate(app, mode, where, preset = {}) {
   const windowSel = el("select", {}, [22, 39, 56].map(f => el("option", { value: f }, `${f} frames`)));
   windowSel.value = String(prefs.window || 22);
   const opt = (v, l) => el("option", { value: v }, l);
-  const leaveSel = el("select", {}, opt("motion_masked", "Motion + masked: motion context, then held by the mask (recommended)"),
-    opt("both", "Masked + keyframes"), opt("masked", "Masked: held exactly inside the run"), opt("motion", "WanGP default: WanGP's own Continue Video, as on its main page"),
+  const leaveSel = el("select", {}, opt("motion", "WanGP default: WanGP's own Continue Video, as on its main page"),
+    opt("motion_masked", "Motion + masked: motion context, then held by the mask"),
+    opt("both", "Masked + keyframes"), opt("masked", "Masked: held exactly inside the run"),
     opt("pinned", "Pinned keyframes (re-rendered, trimmed)"));
   // Motion + masked became the recommended way to leave a clip: a choice saved while plain motion context was the
   // default moves to it once (a deliberate choice made since is kept)
