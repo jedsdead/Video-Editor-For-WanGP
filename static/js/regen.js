@@ -125,7 +125,10 @@ export class RegenJobs {
     const dur = item.duration || 0;
     // on the file's own frame grid: a duration rounded to 0.1 ms would otherwise put every later cut a hair off it
     const ff = item.fps || M.fps(), onGrid = (x) => Math.round(x * ff) / ff;
-    const inT = onGrid(Math.min(job.trimHead || 0, Math.max(0, dur - 1 / ff)));
+    // (WanGP default: the finished file starts with the source up to the cut; the windows shown while it runs are only
+    // the new footage)
+    const head = job.native && live ? 0 : (job.trimHead || 0);
+    const inT = onGrid(Math.min(head, Math.max(0, dur - 1 / ff)));
     let outT = Math.max(inT + 1 / ff, onGrid(dur - (job.trimTail || 0)));
     // made from a block: as long as the block (the rest of the footage is still there to drag out)
     // (not one that ends on an end image: trimming would cut off the frame it lands on, so it keeps its few extra frames)
@@ -216,7 +219,7 @@ export class RegenJobs {
       if (target) {
         const tid = target.id;
         // motion context is WanGP's own continuation: placed as it comes, with no dissolve or join match
-        const native = (job.pins || []).some(p => p.kind === "motion") && !(job.pins || []).some(p => p.place === "after");
+        const native = job.native || ((job.pins || []).some(p => p.kind === "motion") && !(job.pins || []).some(p => p.place === "after"));
         if (!native) M.edit("Blend the joins", () => this.crossfadeJoins(job, M.getClip(tid)), { coalesceKey: `xf-${job.id}` });
         M.select([tid]);
         toast(`${job.mode[0].toUpperCase() + job.mode.slice(1)} added${placedNote} · seed ${job.seed}`);

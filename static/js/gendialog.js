@@ -148,7 +148,7 @@ export async function openGenerate(app, mode, where, preset = {}) {
   windowSel.value = String(prefs.window || 22);
   const opt = (v, l) => el("option", { value: v }, l);
   const leaveSel = el("select", {}, opt("motion_masked", "Motion + masked: motion context, then held by the mask (recommended)"),
-    opt("both", "Masked + keyframes"), opt("masked", "Masked: held exactly inside the run"), opt("motion", "Motion context: WanGP's own continuation, as on its main page (no holds, trims or blends)"),
+    opt("both", "Masked + keyframes"), opt("masked", "Masked: held exactly inside the run"), opt("motion", "WanGP default: WanGP's own Continue Video, as on its main page"),
     opt("pinned", "Pinned keyframes (re-rendered, trimmed)"));
   // Motion + masked became the recommended way to leave a clip: a choice saved while plain motion context was the
   // default moves to it once (a deliberate choice made since is kept)
@@ -157,7 +157,7 @@ export async function openGenerate(app, mode, where, preset = {}) {
   const arriveSel = el("select", {}, opt("both", "Masked + keyframes: steer toward it, arrive exactly (recommended)"), opt("masked", "Masked: held exactly inside the run"),
     opt("pinned", "Pinned keyframes (re-rendered, trimmed)"));
   arriveSel.value = prefs.arriveMode || "both";
-  const modeNote = el("div.dim.small", {}, "Motion context hands H3 the frames before the cut as history, the way Wan2GP continues a sliding window. Masked holds the neighbour's frames inside the run with a denoise mask (WanGP's Denoise Control Video), so they are never re-drawn and the join has one rendering. Motion + masked does both: the earlier frames go in as history, the last ones are held. Pinned keyframes are re-drawn by the model and trimmed off.");
+  const modeNote = el("div.dim.small", {}, "WanGP default hands the clip to WanGP as its Source Video and lets it continue it exactly as its main page would: its own sliding-window settings, the prompt's tags and any continuation plugin (Latent Carry, Sliding Window Anchor…). Masked holds the neighbour's frames inside the run with a denoise mask (WanGP's Denoise Control Video), so they are never re-drawn and the join has one rendering. Motion + masked does both: the earlier frames go in as history, the last ones are held. Pinned keyframes are re-drawn by the model and trimmed off.");
   const modeRow = (label, sel) => el("div", { style: { display: "flex", gap: "8px", alignItems: "center", margin: "6px 0 2px" } }, el("span.dim.small", { style: { width: "92px" } }, label), sel);
   const seconds = el("input", { type: "number", min: 0.5, max: fresh || !s.right ? 120 : 19, step: 0.1, value: (+(preset.seconds || defaultSeconds)).toFixed(2), style: { width: "76px" } });
   const lengthNote = el("div.dim.small");
@@ -355,6 +355,9 @@ export async function openGenerate(app, mode, where, preset = {}) {
       info = await api("api/gen/prepare", { method: "POST", body: request() });
       pinsBox.innerHTML = "";
       for (const p of info.pins) pinsBox.append(describePin(p));
+      if (info.native) pinsBox.append(el("div.gpin", {}, el("b", {}, "WanGP default: "),
+        `WanGP continues the previous clip itself (Continue Video, ${info.native.overlap} frames of overlap), as its main page does. `
+        + "Its sliding-window settings, the prompt's tags and any continuation plugin (Latent Carry, Sliding Window Anchor…) apply; nothing of the editor's own is added."));
       if (!fresh && info.pins.length) pinsBox.append(el("div.gpin.dim", {}, info.joinCut
         ? "Join: a camera cut (the prompt's first shot cuts), so the clip is kept whole and the new footage starts after it."
         : "Join: a continuation. The clip keeps its end; only its very last 4 frames go to the new footage when it ends at its file's end (seamless join)."));
@@ -364,7 +367,8 @@ export async function openGenerate(app, mode, where, preset = {}) {
       const windows = info.windows || 1;
       // a length past one window turns sliding windows on (unless you've chosen yourself)
       if (slidingAllowed && !slidingTouched && windows > 1 && !sliding.checked) { sliding.checked = true; syncSliding(); }
-      if (!fresh) lengthNote.textContent = `${windows > 1 ? `${windows} sliding windows` : "One run"} of ${L.totalSeconds.toFixed(2)}s (${L.total} frames): ${motionPin ? "the join frame + " : L.before ? `${(L.before / info.fps).toFixed(2)}s pinned + ` : ""}${L.newSeconds.toFixed(2)}s new${L.after ? ` + ${(L.after / info.fps).toFixed(2)}s pinned` : ""}. ${L.note}`;
+      if (!fresh && info.native) lengthNote.textContent = `${windows > 1 ? `${windows} sliding windows` : "One run"} of ${L.totalSeconds.toFixed(2)}s (${L.total} frames, ${info.native.overlap} of them the overlap with the clip): about ${L.newSeconds.toFixed(2)}s new (the prompt's /duration tags can change that).`;
+      else if (!fresh) lengthNote.textContent = `${windows > 1 ? `${windows} sliding windows` : "One run"} of ${L.totalSeconds.toFixed(2)}s (${L.total} frames): ${motionPin ? "the join frame + " : L.before ? `${(L.before / info.fps).toFixed(2)}s pinned + ` : ""}${L.newSeconds.toFixed(2)}s new${L.after ? ` + ${(L.after / info.fps).toFixed(2)}s pinned` : ""}. ${L.note}`;
       modelNote.textContent = `Model: ${info.model.name}`;
       refsField.setSource(info.refs, srcCurrent.input.checked || !(settingsItem || s.left || s.right) ? "the Media Generator" : "the clip's settings");
       refsRow.hidden = !(info.capabilities?.refs || (info.refs || []).length || refsField.edited);

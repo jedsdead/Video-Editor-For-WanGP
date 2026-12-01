@@ -47,7 +47,7 @@ import traceback
 
 import numpy as np
 
-VERSION = "3.7.3"
+VERSION = "3.9"
 PLUGIN_KEY = "video_editor"                 # plugin_data key the editor's tasks carry
 GRID = 17                                   # pixel frames per VAE clip
 LATENTS_PER_CLIP = 5
@@ -853,7 +853,8 @@ def _impl_generate(self, original, *args, **kwargs):
         # a final render: phase 1 is a token single step, and the latent upscaler is handed the stretch's drafts
         record["render"] = spec
         _count("render")
-    if spec and (window_no is None or int(window_no) <= 1):
+    if spec and not spec.get("native") and (window_no is None or int(window_no) <= 1):
+        # (WanGP default runs leave the run to WanGP and its plugins: no pins, only the windows' bookkeeping)
         try:
             record["plan"] = _plan_pins(self, spec, kwargs)
             record["spec"], record["kwargs"] = spec, dict(kwargs)

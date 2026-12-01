@@ -1382,6 +1382,10 @@ class RegenService:
             prompt_fps = caps["fps"] if not str(meta.get("force_fps") or "").strip().isdigit() else float(meta["force_fps"])
             prompt, shots = shot_prompt(meta.get("prompt") or settings.get("prompt") or "", prompt_fps, a, b, meta.get("sliding_window_overlap") or 0) if b > a else (meta.get("prompt") or "", [])
         join_cut = not fresh and starts_with_cut(str(req.get("prompt") or "").strip() or prompt)
+        arriving = bool(req.get("right")) and mode in ("prepend", "bridge", "fill", "loop", "replace")
+        if not fresh and req.get("leaveMode") == "motion" and leave_mode == "motion" and req.get("left") and not arriving and caps["extend"]:
+            # WanGP default: the run is WanGP's own Continue Video from the clip, exactly as its main page makes it
+            return self._native_plan(req, mode, settings, model_def, caps, meta, prompt, shots, join_cut, refmods, ok, reason)
         if not fresh:
             if req.get("left") and mode in ("extend", "bridge", "fill", "loop", "replace"):
                 if leave_mode == "motion_masked":
@@ -1445,6 +1449,53 @@ class RegenService:
                 "refs": self._public_refs(settings), "audioInputs": self._public_audio(settings),
                 "available": ok, "reason": reason, "h3": self.host.h3_status() if hasattr(self.host, "h3_status") else {"installed": False}}
         return info, settings, model_def
+
+    def _native_plan(self, req, mode, settings, model_def, caps, meta, prompt, shots, join_cut, refmods, ok, reason):
+        """WanGP default (Motion context): no pins and nothing of the editor's own in the run. WanGP continues the clip's
+        file as its main page does with a Source Video (Continue Video), so its sliding-window settings, the prompt's
+        own tags (/duration, /overlap, ...) and any continuation plugin (Latent Carry and its seamless joins, Sliding
+        Window Anchor, ...) all work as they do there. The file it returns is the source up to the cut followed by the
+        new footage; the editor places the new footage after the clip, which keeps every frame up to its cut."""
+        side = req["left"]
+        item = self._item(side["mediaId"])
+        gen_fps = caps["fps"]
+        src_fps = float(item.get("fps") or gen_fps)
+        duration = float(item.get("duration") or 0)
+        cut = min(duration, max(0.0, float(side["cut"]))) if duration else max(0.0, float(side["cut"]))
+        at_end = not duration or duration - cut < 0.5 / src_fps
+        keep = None if at_end else max(1, int(round(cut * gen_fps)))     # Truncate Video Source (frames)
+        defaults = (model_def or {}).get("sliding_window_defaults") or {}
+        overlap = int(settings.get("sliding_window_overlap") or defaults.get("overlap_default") or 1)
+        total = allowed_frames(float(req.get("newSeconds") or 3.0) * gen_fps + overlap, model_def)
+        new = max(1, total - overlap)
+        sliding = self._window_plan(settings, model_def, total)
+        note = (f"WanGP default: WanGP's own Continue Video from {item.get('name') or 'the clip'}"
+                + (" (its whole file)" if at_end else f" (its first {keep} frames)")
+                + f", with the settings' overlap of {overlap} frames, window and discard settings, and the prompt's tags. "
+                "Any continuation plugin (Latent Carry, Sliding Window Anchor...) runs as on the main page. The clip is kept whole up to the cut.")
+        lengths = {"total": total, "new": new, "before": overlap, "after": 0, "newSeconds": new / gen_fps, "totalSeconds": total / gen_fps,
+                   "trimHead": cut, "trimTail": 0.0, "note": note}
+        native = {"mediaId": item["id"], "file": item["path"], "cut": cut, "keep": keep, "overlap": overlap}
+        info = {"mode": mode, "model": {"type": settings.get("model_type"), "name": self.host.model_name(settings.get("model_type"))}, "capabilities": caps,
+                "fps": gen_fps, "pins": [], "native": native, "lengths": lengths,
+                "windows": sliding["count"], "windowFrames": sliding["window"],
+                "originalSeed": meta.get("seed"), "prompt": prompt, "shots": shots, "refmods": refmods, "speech": None, "joinCut": join_cut,
+                "refs": self._public_refs(settings), "audioInputs": self._public_audio(settings),
+                "available": ok, "reason": reason, "h3": self.host.h3_status() if hasattr(self.host, "h3_status") else {"installed": False}}
+        return info, settings, model_def
+
+    def _native_task(self, info, settings, model_def, req, prompt, seed, folder, images):
+        native = info["native"]
+        # the settings as they are: build_task would fit a long run into one window, which WanGP's page doesn't do
+        task = build_task(settings, prompt=prompt, seed=seed, frames=info["lengths"]["total"], fps=info["fps"], model_def=model_def,
+                          video_source=native["file"], end_image=images.get("end_image"))
+        for key in ("sliding_window_size", "sliding_window_discard_last_frames", "sliding_window_overlap"):
+            if key in settings:
+                task[key] = settings[key]
+        task["keep_frames_video_source"] = "" if native["keep"] is None else str(native["keep"])
+        apply_gen_size(task, req.get("gen"))
+        self._apply_refs(task, req, folder)
+        return task
 
     def _window_frames(self, settings, model_def):
         """The sliding-window size a run uses: as build_task does, a run that fits the model's longest window runs in one,
@@ -1577,6 +1628,8 @@ class RegenService:
                 raise ValueError(f"{info['model']['name']} can't take a {name} image")
             item = self._item(ref["mediaId"])
             images[f"{name}_image"] = extract_frame(item["path"], float(ref.get("t") or 0), os.path.join(folder, f"{name}.png"))
+        if info.get("native"):
+            return self._submit_native(info, settings, model_def, req, prompt, seed, job_id, folder, images)
         task = build_task(settings, prompt=prompt, seed=seed, frames=lengths["total"], fps=info["fps"], model_def=model_def, **images)
         apply_gen_size(task, req.get("gen"))
         # sliding windows: the length needs several, or you asked for them (a prompt's own [/duration=...] windows
@@ -1625,6 +1678,28 @@ class RegenService:
                "right": {**(req.get("right") or {}), "cut": next((p["cut"] for p in info["pins"] if p["place"] == "after"), None)} if req.get("right") else None,
                "pins": [{**{k: p[k] for k in ("place", "grade", "frames", "shift", "reason", "kind")}, "handover": p.get("handover", 0)} for p in info["pins"]],
                "trimHead": lengths["trimHead"], "trimTail": lengths["trimTail"], "newSeconds": lengths["newSeconds"],
+               "prompt": prompt, "model": info["model"]["name"], "audio": "new", "media": None, "error": None,
+               "request": {k: v for k, v in req.items() if k not in ("prompt",)}}
+        with self.lock:
+            self.jobs[job_id] = job
+            self._save()
+        threading.Thread(target=self._run, args=(job_id, task, {"video_editor": spec}), daemon=True, name=f"video_editor_gen_{job_id}").start()
+        return job
+
+    def _submit_native(self, info, settings, model_def, req, prompt, seed, job_id, folder, images):
+        if images.get("start_image"):
+            raise ValueError("WanGP default continues the clip itself, so it can't also take a start image")
+        task = self._native_task(info, settings, model_def, req, prompt, seed, folder, images)
+        lengths, native = info["lengths"], info["native"]
+        # no pins: the add-on only keeps each window's render (for "One clip per sliding window") and the interim files
+        spec = {"pins": [], "mode": info["mode"], "native": True, "jobId": job_id, "partialDir": folder}
+        with open(os.path.join(folder, "task.json"), "w", encoding="utf-8") as handle:
+            json.dump({"settings": task, "plugin_data": {"video_editor": spec}}, handle, indent=1, default=str)
+        job = {"id": job_id, "status": "queued", "progress": 0.0, "message": "Queued in WanGP…", "created": time.time(),
+               "project": req.get("project"), "kind": "compose", "mode": info["mode"], "seed": seed, "native": True,
+               "clipId": req.get("clipId"), "trackId": req.get("trackId"), "place": req.get("place"),
+               "left": {**(req.get("left") or {}), "cut": native["cut"]}, "right": None, "pins": [],
+               "trimHead": lengths["trimHead"], "trimTail": 0.0, "newSeconds": lengths["newSeconds"],
                "prompt": prompt, "model": info["model"]["name"], "audio": "new", "media": None, "error": None,
                "request": {k: v for k, v in req.items() if k not in ("prompt",)}}
         with self.lock:
