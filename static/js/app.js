@@ -1,7 +1,7 @@
 // Editor bootstrap: builds the panels, menus, toolbar, transport, keyboard shortcuts and project persistence.
 import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
-import { api, el, toast, showMenu, closeMenu, modal, prompt_, confirm_, debounce, isTyping, timecode, uid } from "./util.js";
+import { api, el, toast, showMenu, closeMenu, modal, prompt_, confirm_, debounce, isTyping, timecode, uid, clock, clockMode_, setClockMode } from "./util.js";
 import { Renderer } from "./renderer.js";
 import { Playback, diag } from "./playback.js";
 import { Timeline } from "./timeline.js";
@@ -488,6 +488,7 @@ function menuItems(name) {
   if (name === "view") return [
     ...app.docks.menuItems(),
     "-",
+    { label: clockMode_() === "frames" ? "Clock: show timecode" : "Clock: show frame count", title: "Show times on the timeline and viewer as hh:mm:ss:ff or as a frame count (or click the clock)", action: () => bus.emit("toggle-clock") },
     { label: "Reload the viewer", title: "Start every video and audio player afresh (for a clip that shows black or has gone silent)", action: () => { app.playback.reloadViewer("menu"); toast("Viewer reloaded"); } },
     { label: "Audio scrubbing", check: app.playback.scrubAudio, action: () => { app.playback.scrubAudio = !app.playback.scrubAudio; localStorage.setItem("ve_scrub", app.playback.scrubAudio ? "1" : "0"); } },
     { label: "Crop handles on the viewer", kbd: "C", check: app.overlay.cropMode, action: () => app.overlay.setCropMode(!app.overlay.cropMode) },
@@ -809,7 +810,7 @@ function updateInfo() {
   parts.push(`${P().settings.width}×${P().settings.height} · ${P().settings.fps} fps`);
   if (P().magnetic) parts.push("Magnetic");
   $("tlInfo").textContent = parts.join("   ·   ");
-  $("tcDuration").textContent = timecode(M.timelineEnd(), M.fps());
+  $("tcDuration").textContent = clock(M.timelineEnd(), M.fps());
   $("viewerMsg").textContent = P().clips.length ? "" : (Object.keys(P().media).length ? "Drag media from the bin onto the timeline" : "Import media to get started (File → Import, or Browse outputs)");
 }
 
@@ -979,7 +980,27 @@ async function main() {
   $("viewerZoom").onchange = (e) => { state.viewerZoom = e.target.value; try { localStorage.setItem("ve_viewer_zoom", state.viewerZoom); } catch (_) { /* ignore */ } app.playback.layout(); };
   $("viewerStage").addEventListener("scroll", () => bus.emit("viewer-layout"));
   bus.on("playstate", (playing) => { $("playIcon").innerHTML = playing ? '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>' : '<path d="M7 4v16l13-8z"/>'; });
-  bus.on("time", (t) => { $("tcCurrent").textContent = timecode(t, M.fps()); });
+  // the viewer's clocks: the timeline's, and the selected clip's own while the playhead is over it
+  const clipClock = () => {
+    const t = state.playhead, fps = M.fps(), box = $("tcClip");
+    const clip = [...state.selection].map(id => M.getClip(id)).find(c => c && c.trackId && t >= c.start - 1e-6 && t < M.clipEnd(c) - 1e-6);
+    if (!clip) { box.textContent = ""; box.style.display = "none"; return; }
+    const item = P().media[clip.mediaId], tau = t - clip.start;
+    box.style.display = "";
+    box.textContent = `Clip ${clock(tau, fps)}` + (item && !M.isStill(clip) ? ` · Src ${clock(M.srcTime(clip, tau), item.fps || fps)}` : "");
+  };
+  const clocks = () => { $("tcCurrent").textContent = clock(state.playhead, M.fps()); $("tcDuration").textContent = clock(M.timelineEnd(), M.fps()); clipClock(); };
+  bus.on("time", clocks);
+  bus.on("selection", clipClock);
+  bus.on("toggle-clock", () => {
+    setClockMode(clockMode_() === "frames" ? "tc" : "frames");
+    clocks();
+    bus.emit("clock");
+    app.timeline.draw();
+    toast(clockMode_() === "frames" ? "Clock: frame count" : "Clock: timecode");
+  });
+  $("tcCurrent").style.cursor = "pointer";
+  $("tcCurrent").addEventListener("click", () => bus.emit("toggle-clock"));
   for (const name of ["change", "selection", "range", "project"]) bus.on(name, updateInfo);
   bus.on("settings", () => app.playback.layout());
   bus.on("change", () => { if (!loading && P()) { setSaveState("Unsaved changes"); save(); } });

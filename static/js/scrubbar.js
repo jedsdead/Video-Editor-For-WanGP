@@ -2,7 +2,7 @@
 // the whole timeline with its shots, markers, in / out range and the playhead; click or drag to move the playhead.
 import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
-import { el, clamp, timecode } from "./util.js";
+import { el, clamp, clock } from "./util.js";
 
 export class ScrubBar {
   constructor(app) {
@@ -25,7 +25,7 @@ export class ScrubBar {
       if (this.drag) this.app.playback.seek(this.frame(t));
       const r = this.canvas.getBoundingClientRect();
       this.tip.hidden = false;
-      this.tip.textContent = timecode(t, M.fps());
+      this.tip.textContent = clock(t, M.fps());
       this.tip.style.left = `${clamp(e.clientX - r.left, 30, r.width - 30)}px`;
     });
     const up = () => { this.drag = false; };

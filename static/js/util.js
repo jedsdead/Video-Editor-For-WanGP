@@ -32,6 +32,19 @@ export function timecode(sec, fps) {
   return `${sign}${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}:${pad(f)}`;
 }
 
+// The clock shown for times on the timeline and viewer: timecode (hh:mm:ss:ff) or a frame count. Kept per viewer.
+let clockMode = (() => { try { return localStorage.getItem("ve.clock") === "frames" ? "frames" : "tc"; } catch { return "tc"; } })();
+export const clockMode_ = () => clockMode;
+export function setClockMode(mode) {
+  clockMode = mode === "frames" ? "frames" : "tc";
+  try { localStorage.setItem("ve.clock", clockMode); } catch { /* private window */ }
+}
+export function frames(sec, fps) {
+  const n = Math.round(sec * (fps || 24));
+  return `${n < 0 ? "-" : ""}${Math.abs(n)} f`;
+}
+export function clock(sec, fps) { return clockMode === "frames" ? frames(sec, fps) : timecode(sec, fps); }
+
 export function shortTime(sec) {
   if (!isFinite(sec)) return "--";
   if (sec < 60) return `${sec.toFixed(sec < 10 ? 2 : 1)}s`;

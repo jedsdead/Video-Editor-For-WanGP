@@ -2,7 +2,7 @@
 // marquee, transitions, scrubbing, drag-and-drop from the media bin).
 import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
-import { clamp, dbToGain, gainToDb, el, showMenu, timecode } from "./util.js";
+import { clamp, dbToGain, gainToDb, el, showMenu, timecode, clock, clockMode_ } from "./util.js";
 import { curve } from "./keys.js";
 import { transitionLabel, isAudioTransition } from "./transitions.js";
 import { isNeutral } from "./grade.js";
@@ -29,6 +29,8 @@ export class Timeline {
     this.waves = new Map();
     this.ctx = canvas.getContext("2d");
     this.rulerLabelEl = el("div.ruler-spacer");
+    this.rulerLabelEl.style.cursor = "pointer";
+    this.rulerLabelEl.addEventListener("click", () => bus.emit("toggle-clock"));
     headers.append(this.rulerLabelEl);
     this.queued = false;
     new ResizeObserver(() => this.resize()).observe(wrap);
@@ -296,7 +298,9 @@ export class Timeline {
       ctx.fillStyle = "rgba(0,0,0,.8)"; ctx.fillRect(x + 12, y - 22, w, 18);
       ctx.fillStyle = "#ffe14d"; ctx.fillText(text, x + 17, y - 19);
     }
-    this.rulerLabelEl.textContent = timecode(state.playhead, M.fps());
+    this.paintClipClock(ctx, rows);
+    this.rulerLabelEl.textContent = clock(state.playhead, M.fps());
+    this.rulerLabelEl.title = "Click to show the clock as timecode or frames";
     this.syncScrollbar();
   }
 
@@ -375,8 +379,29 @@ export class Timeline {
     ctx.fillText(label, this.width - ctx.measureText(label).width - 8, geo.bottom - 11);
   }
 
+  // The selected clip under the playhead shows its own clock at the playhead: time into the clip (and, for media, the
+  // source file's own position), so scrubbing through it reads its frames directly.
+  paintClipClock(ctx, rows) {
+    const t = state.playhead, fps = M.fps();
+    const clip = [...state.selection].map(id => M.getClip(id)).find(c => c && c.trackId && t >= c.start - 1e-6 && t < M.clipEnd(c) - 1e-6);
+    if (!clip) return;
+    const row = rows.find(r => r.track.id === clip.trackId);
+    if (!row) return;
+    const tau = t - clip.start;
+    const item = P().media[clip.mediaId];
+    let text = `Clip ${clock(tau, fps)}`;
+    if (item && !M.isStill(clip)) text += `  ·  Source ${clock(M.srcTime(clip, tau), item.fps || fps)}`;
+    ctx.font = "11px Consolas, monospace"; ctx.textBaseline = "top";
+    const w = ctx.measureText(text).width + 10;
+    const px = this.x(t), y = this.rowY(row) + 18;
+    const x = px + 6 + w > this.width ? px - 6 - w : px + 6;
+    ctx.fillStyle = "rgba(0,0,0,.78)"; ctx.fillRect(x, y, w, 17);
+    ctx.fillStyle = "#ffe14d"; ctx.fillText(text, x + 5, y + 3);
+  }
+
   rulerLabel(t, step) {
     const fps = M.fps();
+    if (clockMode_() === "frames") return String(Math.round(t * fps));
     const s = Math.floor(t + 1e-6);
     const f = Math.round((t - s) * fps);
     const mm = String(Math.floor(s / 60)).padStart(2, "0"), ss = String(s % 60).padStart(2, "0");
