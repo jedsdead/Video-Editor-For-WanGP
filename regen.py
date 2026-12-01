@@ -1387,7 +1387,17 @@ class RegenService:
                 if leave_mode == "motion_masked":
                     pins.extend(self._motion_masked_pins(req["left"], window, gen_fps, seamless=not join_cut))
                 else:
-                    pins.append(self._pin(req["left"], "before", window, gen_fps, kind=leave_mode, seamless=not join_cut))
+                    # Motion context is WanGP's own continuation, as on its main page: the clip is kept whole up to
+                    # the cut (no seamless hand-over), nothing is held or blended
+                    size = None
+                    if leave_mode == "motion":
+                        overlap = int(settings.get("sliding_window_overlap") or 0)   # what WanGP continues with
+                        size = overlap if overlap >= 18 and (overlap - 1) % C.GRID == 0 else None
+                    pins.append(self._pin(req["left"], "before", window, gen_fps, kind=leave_mode, size=size,
+                                          seamless=not join_cut and leave_mode != "motion"))
+                    if size and pins[-1]["frames"] == size:
+                        note = f"WanGP's own continuation: {size} frames of history (its Sliding Window Overlap), the clip kept whole"
+                        pins[-1]["reason"] = f"{pins[-1]['reason']}; {note}" if pins[-1]["reason"] else note
             if req.get("right") and mode in ("prepend", "bridge", "fill", "loop", "replace"):
                 pins.append(self._pin(req["right"], "after", window, gen_fps, kind=arrive_mode))
             if not pins:
@@ -1585,7 +1595,9 @@ class RegenService:
         # and holds its last frames inside the run with the denoise mask, so a window's seam falls inside one
         # rendering (as a Motion + masked join). Needs the run to be a masked edit throughout, an overlap with room
         # for both parts, and the windows' last frames (the VAE's edge) discarded.
-        window_join = sliding and req.get("windowJoin", True) and not masked_unavailable(settings, model_def)
+        # (motion context leaves WanGP's windows exactly as its main page runs them: its own overlap and discard)
+        native = any(p["kind"] == "motion" for p in info["pins"])
+        window_join = sliding and not native and req.get("windowJoin", True) and not masked_unavailable(settings, model_def)
         if sliding and not int(task.get("sliding_window_size") or 0):
             task["sliding_window_size"] = info["windowFrames"]      # the window size the plan assumed
         if window_join:

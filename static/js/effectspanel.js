@@ -98,6 +98,7 @@ const BLURB = {
   blur: "Gaussian blur", sharpen: "Crisper detail", vignette: "Darken the edges", grain: "Animated film grain",
   bw: "Black and white", chroma: "Key out green or blue", flip: "Mirror the picture", pixelate: "Mosaic blocks",
   aberration: "Colour fringing", letterbox: "Cinema bars", look: "Colour looks: teal & orange, day for night, matrix, sepia…",
+  glow: "Soft light bleeding from the bright parts", posterize: "Flat bands of colour", invert: "Negative image", scanlines: "CRT / video lines",
   __title__: "Text with font, outline and shadow", __solid__: "A full-frame colour", __gradient__: "Two-colour linear gradient",
   __adjust__: "Grade and effects for everything below",
 };
@@ -159,6 +160,19 @@ function paintEffect(canvas, type) {
       ctx.putImageData(img, 0, 0);
     } else if (type === "letterbox") {
       ctx.fillStyle = "#000"; const bar = h * 0.17; ctx.fillRect(0, 0, w, bar); ctx.fillRect(0, h - bar, w, bar);
+    } else if (type === "glow") {
+      const g = ctx.createRadialGradient(w * 0.7, h * 0.42, h * 0.1, w * 0.7, h * 0.42, h * 0.6);
+      g.addColorStop(0, "rgba(255,240,190,.75)"); g.addColorStop(1, "rgba(255,240,190,0)");
+      ctx.globalCompositeOperation = "screen"; ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    } else if (type === "posterize" || type === "invert") {
+      const img = ctx.getImageData(0, 0, w, h);
+      for (let i = 0; i < img.data.length; i += 4) for (let c = 0; c < 3; c++) {
+        const v = img.data[i + c];
+        img.data[i + c] = type === "invert" ? 255 - v : Math.round(Math.round(v / 255 * 3) / 3 * 255);
+      }
+      ctx.putImageData(img, 0, 0);
+    } else if (type === "scanlines") {
+      ctx.fillStyle = "rgba(0,0,0,.35)"; for (let y = 0; y < h; y += 3) ctx.fillRect(0, y, w, 1);
     }
   }
   ctx.restore();

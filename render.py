@@ -468,10 +468,15 @@ class Compositor:
             c = (v2.unsqueeze(0) * (1.0 + (k - 1.0) * s2.unsqueeze(0))).clamp(0.0, 1.0)
         return c
 
-    def place(self, img, x, y, alpha, rotation=0.0, crop=(0.0, 0.0, 0.0, 0.0)):
+    def place(self, img, x, y, alpha, rotation=0.0, crop=(0.0, 0.0, 0.0, 0.0), size=None):
         """Crop (fractions l, r, t, b of the image), rotate (degrees, clockwise) and place an image whose centre sits at
-        (x, y) pixels from the canvas centre. Returns premultiplied RGBA (4, H, W). Same maths as the WebGL layer shader."""
+        (x, y) pixels from the canvas centre, drawn at `size` (w, h in canvas pixels, fractions allowed; default its own
+        pixel size). Returns premultiplied RGBA (4, H, W). Same maths as the WebGL layer shader: positions and sizes
+        between whole pixels are resampled, not snapped, so a moving or scaling layer (a title above all) glides
+        instead of stepping a pixel at a time."""
         _, h, w = img.shape
+        fw, fh = (float(size[0]), float(size[1])) if size else (float(w), float(h))
+        kx, ky = fw / max(1, w), fh / max(1, h)
         cl, cr, ct, cb = [min(1.0, max(0.0, float(v))) for v in crop]
         if cl + cr >= 0.999 or ct + cb >= 0.999 or alpha <= 0:
             return self.torch.zeros(4, self.height, self.width, device=self.device)
@@ -480,18 +485,23 @@ class Compositor:
         if (x0, y0, x1, y1) != (0, 0, w, h):
             img = img[:, y0:y1, x0:x1]
         # the cropped part's centre moves away from the full image's centre
-        ox, oy = (x0 + x1 - w) / 2.0, (y0 + y1 - h) / 2.0
+        ox, oy = (x0 + x1 - w) / 2.0 * kx, (y0 + y1 - h) / 2.0 * ky
+        dw, dh = (x1 - x0) * kx, (y1 - y0) * ky        # the cropped part's size on the canvas
         rad = math.radians(float(rotation or 0.0))
         cos, sin = math.cos(rad), math.sin(rad)
         cx, cy = x + ox * cos - oy * sin, y + ox * sin + oy * cos
         if abs(rotation or 0.0) < 1e-4:
-            return self.layer(img, cx, cy, alpha)
-        return self.rotated(img, cx, cy, alpha, rad)
+            left, top = self.width / 2 + cx - dw / 2, self.height / 2 + cy - dh / 2
+            whole = lambda v: abs(v - round(v)) < 1e-3
+            if abs(dw - (x1 - x0)) < 1e-3 and abs(dh - (y1 - y0)) < 1e-3 and whole(left) and whole(top):
+                return self.layer(img, cx, cy, alpha)       # on whole pixels at its own size: a straight copy
+        return self.rotated(img, cx, cy, alpha, rad, dw, dh)
 
-    def rotated(self, img, x, y, alpha, rad):
+    def rotated(self, img, x, y, alpha, rad, dw=None, dh=None):
         torch = self.torch
         import torch.nn.functional as F
         _, h, w = img.shape
+        dw, dh = float(dw or w), float(dh or h)
         if img.shape[0] == 3:
             img = torch.cat([img, torch.ones(1, h, w, device=self.device)], 0)
         premul = torch.cat([img[:3] * img[3:4], img[3:4]], 0)
@@ -500,8 +510,8 @@ class Compositor:
         cos, sin = math.cos(rad), math.sin(rad)
         lx = px * cos + py * sin          # inverse rotation back into the image's frame
         ly = -px * sin + py * cos
-        gx = lx / (w / 2.0)
-        gy = ly / (h / 2.0)
+        gx = lx / (dw / 2.0)
+        gy = ly / (dh / 2.0)
         grid = torch.stack([gx, gy], -1).unsqueeze(0)
         out = F.grid_sample(premul.unsqueeze(0), grid, mode="bilinear", padding_mode="zeros", align_corners=False)[0]
         return out * alpha
@@ -1041,17 +1051,19 @@ class ExportJob:
             scale = max(0.0, T.prop(clip, "scale", kt, 1.0))
             sx, sy = max(0.0, T.prop(clip, "scaleX", kt, 1.0)), max(0.0, T.prop(clip, "scaleY", kt, 1.0))
             base = decode_scale.get(clip["id"], 1.0)
+            size = None
             if abs(scale * sx - base) > 1e-4 or abs(scale * sy - base) > 1e-4:
                 if scale * sx <= 1e-4 or scale * sy <= 1e-4:
                     return None
-                img = comp.resize(img, img.shape[2] * scale * sx / base, img.shape[1] * scale * sy / base)
+                size = (img.shape[2] * scale * sx / base, img.shape[1] * scale * sy / base)
+                img = comp.resize(img, *size)
             alpha = min(1.0, max(0.0, T.prop(clip, "opacity", kt, 1.0)))
             alpha *= T.fade_factor(clip, kt, duration)
             img = flipped(img, clip)
             crop = tuple(T.prop(clip, name, kt, 0.0) for name in ("cropL", "cropR", "cropT", "cropB"))
             placed = comp.place(img, T.prop(clip, "x", kt, 0.0) * tl.width / max(1, self._project_w(tl)),
                                 T.prop(clip, "y", kt, 0.0) * tl.height / max(1, self._project_h(tl)), alpha,
-                                rotation=T.prop(clip, "rotation", kt, 0.0), crop=crop)
+                                rotation=T.prop(clip, "rotation", kt, 0.0), crop=crop, size=size)
             return compound_post(clip, placed, t)
 
         compounds = {x["id"]: x for x in (self.project.get("compounds") or []) if x.get("id")}
@@ -1143,15 +1155,17 @@ class ExportJob:
                 out = effects.apply(self._cat(rgb * a, a), x, kt, round(t * tl.fps))
                 oa = out[3:4]
                 img = self._cat(torch.where(oa > 0, out[:3] / oa.clamp(min=1e-6), torch.zeros_like(out[:3])).clamp(0, 1), oa)
+            size = None
             if abs(scale * sx - 1) > 1e-4 or abs(scale * sy - 1) > 1e-4:
                 if scale * sx <= 1e-4 or scale * sy <= 1e-4:
                     return None
-                img = comp.resize(img, img.shape[2] * scale * sx, img.shape[1] * scale * sy)
+                size = (img.shape[2] * scale * sx, img.shape[1] * scale * sy)
+                img = comp.resize(img, *size)
             img = flipped(img, x)
             crop = tuple(T.prop(x, name, kt, 0.0) for name in ("cropL", "cropR", "cropT", "cropB"))
             return comp.place(img, T.prop(x, "x", kt, 0.0) * tl.width / max(1, self._project_w(tl)),
                               T.prop(x, "y", kt, 0.0) * tl.height / max(1, self._project_h(tl)), alpha,
-                              rotation=T.prop(x, "rotation", kt, 0.0), crop=crop)
+                              rotation=T.prop(x, "rotation", kt, 0.0), crop=crop, size=size)
 
         def adjust(clip, canvas, t):
             """Adjustment layer: grade and effects on everything composited so far, mixed back by its opacity."""

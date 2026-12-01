@@ -67,8 +67,22 @@ export const EFFECTS = {
   look: { label: "Colour look", params: [
     { key: "style", label: "Look", type: "select", def: 1, options: LOOKS.map(l => [l.id, l.label]) },
     { key: "amount", label: "Amount", min: 0, max: 100, step: 0.5, def: 100, unit: "%" }] },
+  glow: { label: "Glow", params: [
+    { key: "amount", label: "Amount", min: 0, max: 200, step: 0.5, def: 60, unit: "%" },
+    { key: "threshold", label: "Threshold", min: 0, max: 100, step: 0.5, def: 60, unit: "%" },
+    { key: "radius", label: "Radius", min: 1, max: 100, step: 0.5, def: 30, unit: "%" },
+    { key: "color", label: "Tint", type: "color", def: "#ffffff" }] },
+  posterize: { label: "Posterize", params: [
+    { key: "levels", label: "Levels", min: 2, max: 16, step: 1, def: 5, unit: "" },
+    { key: "amount", label: "Amount", min: 0, max: 100, step: 0.5, def: 100, unit: "%" }] },
+  invert: { label: "Invert", params: [{ key: "amount", label: "Amount", min: 0, max: 100, step: 0.5, def: 100, unit: "%" }] },
+  scanlines: { label: "Scanlines", params: [
+    { key: "amount", label: "Amount", min: 0, max: 100, step: 0.5, def: 35, unit: "%" },
+    { key: "size", label: "Line spacing", min: 2, max: 12, step: 0.1, def: 4, unit: "px" }] },
 };
-export const EFFECT_ORDER = ["blur", "sharpen", "vignette", "grain", "bw", "chroma", "flip", "pixelate", "aberration", "letterbox", "look"];
+// (glow is drawn in several passes: 11 picks out the bright parts, the blur spreads them, 15 adds them back)
+export const EFFECT_ORDER = ["blur", "sharpen", "vignette", "grain", "bw", "chroma", "flip", "pixelate", "aberration", "letterbox", "look",
+  "glow", "posterize", "invert", "scanlines"];
 export const EFFECT_TYPE_INDEX = Object.fromEntries(EFFECT_ORDER.map((id, i) => [id, i]));
 
 export const GENERATORS = [
@@ -109,6 +123,16 @@ export function effectPasses(type, p, w, h, frame = 0) {
     case "aberration": return p.amount > 0 ? [{ type: t, a: [p.amount / 100 * 0.01, 0, 0, 0] }] : [];
     case "letterbox": return [{ type: t, a: [Number(p.ratio) || 2.39, aspect, 0, 0], col: hexRgb(p.color) }];
     case "look": return p.amount > 0 ? [{ type: t, a: [Math.round(Number(p.style) || 1), p.amount / 100, 0, 0] }] : [];
+    case "glow": {
+      if (!(p.amount > 0)) return [];
+      const sigma = (p.radius / 100) * 0.05;   // fraction of the layer height
+      return [{ keep: true }, { type: t, a: [p.threshold / 100, 0, 0, 0] },
+        { type: 0, a: [sigma / aspect, 0, 0, 0], dir: [1, 0] }, { type: 0, a: [sigma, 0, 0, 0], dir: [0, 1] },
+        { type: 15, a: [p.amount / 100, 0, 0, 0], col: hexRgb(p.color || "#ffffff"), useKept: true }];
+    }
+    case "posterize": return p.amount > 0 ? [{ type: t, a: [Math.max(2, Math.round(p.levels)), p.amount / 100, 0, 0] }] : [];
+    case "invert": return p.amount > 0 ? [{ type: t, a: [p.amount / 100, 0, 0, 0] }] : [];
+    case "scanlines": return p.amount > 0 ? [{ type: t, a: [p.amount / 100, Math.max(2, p.size * h / 1080), h, 0] }] : [];
     default: return [];
   }
 }
@@ -119,6 +143,7 @@ export const EFFECT_FS = `#version 300 es
 precision highp float;
 in vec2 vUv;
 uniform sampler2D uSrc;
+uniform sampler2D uKept;                  // the layer as it was before a multi-pass effect (glow)
 uniform int uType;
 uniform vec4 uA;
 uniform vec3 uCol;
@@ -209,6 +234,30 @@ void main() {
     }
     r = clamp(r, 0.0, 1.0);
     o = vec4(mix(s, r, uA.y) * c.a, c.a); return;
+  }
+  if (uType == 11) {                      // glow, bright parts: threshold (on straight colour's luma)
+    vec3 s = c.a > 0.0 ? clamp(c.rgb / c.a, 0.0, 1.0) : vec3(0.0);
+    float k = smoothstep(uA.x, min(1.0, uA.x + 0.2) + 1e-3, luma(s));
+    o = c * k; return;
+  }
+  if (uType == 15) {                      // glow, added back: screen the tinted glow over the kept layer
+    vec4 b = texture(uKept, vUv); vec4 g = clamp(c * uA.x, 0.0, 1.0); g.rgb *= uCol;
+    vec4 r = b + g - b * g;
+    o = vec4(min(r.rgb, vec3(r.a)), r.a); return;
+  }
+  if (uType == 12) {                      // posterize: levels, amount
+    vec3 s = c.a > 0.0 ? clamp(c.rgb / c.a, 0.0, 1.0) : vec3(0.0);
+    float n = uA.x - 1.0; vec3 r = floor(s * n + 0.5) / n;
+    o = vec4(mix(s, r, uA.y) * c.a, c.a); return;
+  }
+  if (uType == 13) {                      // invert: amount
+    vec3 s = c.a > 0.0 ? clamp(c.rgb / c.a, 0.0, 1.0) : vec3(0.0);
+    o = vec4(mix(s, 1.0 - s, uA.x) * c.a, c.a); return;
+  }
+  if (uType == 14) {                      // scanlines: amount, spacing in pixels, layer height in pixels
+    float y = st.y * uA.z;
+    float line = 0.5 + 0.5 * cos(6.28318530718 * (y - 0.5) / uA.y);
+    o = vec4(c.rgb * (1.0 - uA.x * 0.6 * line), c.a); return;
   }
   o = c;
 }`;

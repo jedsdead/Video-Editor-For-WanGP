@@ -21,6 +21,10 @@ DEFAULTS = {
     "aberration": {"amount": 20},
     "letterbox": {"ratio": 2.39, "color": "#000000"},
     "look": {"style": 1, "amount": 100},
+    "glow": {"amount": 60, "threshold": 60, "radius": 30, "color": "#ffffff"},
+    "posterize": {"levels": 5, "amount": 100},
+    "invert": {"amount": 100},
+    "scanlines": {"amount": 35, "size": 4},
 }
 
 
@@ -232,6 +236,38 @@ class Effects:
         if kind == "look":
             amount = num("amount") / 100
             return self._look(img, int(round(num("style") or 1)), amount) if amount > 0 else img
+        if kind in ("posterize", "invert"):
+            amount = num("amount") / 100
+            if amount <= 0:
+                return img
+            s = torch.where(a > 0, rgb / a.clamp(min=1e-6), torch.zeros_like(rgb)).clamp(0, 1)
+            if kind == "posterize":
+                n = max(2, int(round(num("levels") or 5))) - 1
+                r = torch.floor(s * n + 0.5) / n
+            else:
+                r = 1 - s
+            return torch.cat([(s + (r - s) * amount) * a, a], 0)
+        if kind == "scanlines":
+            amount = num("amount") / 100
+            if amount <= 0:
+                return img
+            _, v = self._coords(h, w)
+            spacing = max(2.0, num("size") * h / 1080.0)
+            line = 0.5 + 0.5 * torch.cos(2 * math.pi * (v * h - 0.5) / spacing)
+            return torch.cat([rgb * (1 - amount * 0.6 * line), a], 0)
+        if kind == "glow":
+            amount = num("amount") / 100
+            if amount <= 0:
+                return img
+            th = num("threshold") / 100
+            s = torch.where(a > 0, rgb / a.clamp(min=1e-6), torch.zeros_like(rgb)).clamp(0, 1)
+            k = self._smooth(th, min(1.0, th + 0.2) + 1e-3, (s * self.luma).sum(0, keepdim=True))
+            sigma = num("radius") / 100 * 0.05
+            g = (self.blur(img * k, sigma * h, sigma * h) * amount).clamp(0, 1)
+            col = torch.tensor(T.hex_to_rgb(p.get("color") or "#ffffff"), device=self.device, dtype=img.dtype).view(3, 1, 1)
+            g = torch.cat([g[:3] * col, g[3:4]], 0)
+            r = img + g - img * g
+            return torch.cat([torch.minimum(r[:3], r[3:4]), r[3:4]], 0)
         return img
 
     def _look(self, img, style, amount):

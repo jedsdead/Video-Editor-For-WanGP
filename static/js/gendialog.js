@@ -148,7 +148,7 @@ export async function openGenerate(app, mode, where, preset = {}) {
   windowSel.value = String(prefs.window || 22);
   const opt = (v, l) => el("option", { value: v }, l);
   const leaveSel = el("select", {}, opt("motion_masked", "Motion + masked: motion context, then held by the mask (recommended)"),
-    opt("both", "Masked + keyframes"), opt("masked", "Masked: held exactly inside the run"), opt("motion", "Motion context: H3's native continuation"),
+    opt("both", "Masked + keyframes"), opt("masked", "Masked: held exactly inside the run"), opt("motion", "Motion context: WanGP's own continuation, as on its main page (no holds, trims or blends)"),
     opt("pinned", "Pinned keyframes (re-rendered, trimmed)"));
   // Motion + masked became the recommended way to leave a clip: a choice saved while plain motion context was the
   // default moves to it once (a deliberate choice made since is kept)
@@ -407,6 +407,10 @@ export async function openGenerate(app, mode, where, preset = {}) {
   sizeSel.addEventListener("change", () => { updateSizeNote(); prepare(); });
   updateSizeNote();
   for (const c of [windowSel, leaveSel, arriveSel, seconds, keepCut, carryAudio, srcClip.input, srcCurrent.input]) c.addEventListener("change", prepare);
+  // motion context runs WanGP's sliding windows as its main page does, so the seamless window join doesn't apply
+  const nativeRows = () => { joinRow.style.display = s.left && leaveSel.value === "motion" ? "none" : ""; };
+  leaveSel.addEventListener("change", nativeRows);
+  nativeRows();
   seedSel.addEventListener("change", update);
 
   async function submit() {

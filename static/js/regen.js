@@ -215,11 +215,13 @@ export class RegenJobs {
       }
       if (target) {
         const tid = target.id;
-        M.edit("Blend the joins", () => this.crossfadeJoins(job, M.getClip(tid)), { coalesceKey: `xf-${job.id}` });
+        // motion context is WanGP's own continuation: placed as it comes, with no dissolve or join match
+        const native = (job.pins || []).some(p => p.kind === "motion") && !(job.pins || []).some(p => p.place === "after");
+        if (!native) M.edit("Blend the joins", () => this.crossfadeJoins(job, M.getClip(tid)), { coalesceKey: `xf-${job.id}` });
         M.select([tid]);
         toast(`${job.mode[0].toUpperCase() + job.mode.slice(1)} added${placedNote} · seed ${job.seed}`);
         this.rateSeams(tid);
-        if ((job.request?.joinMatch ?? job.request?.levelLock) !== false) this.matchJoins(tid);
+        if (!native && (job.request?.joinMatch ?? job.request?.levelLock) !== false) this.matchJoins(tid);
         else M.edit("Join match", () => { const l = M.getClip(tid); if (l) delete l.level; });
       }
     }

@@ -436,7 +436,25 @@ export class Renderer {
     const { program, u } = this.effect;
     gl.disable(gl.BLEND);
     gl.useProgram(program);
+    let kept = null;
     for (const pass of passes) {
+      if (pass.keep) {
+        // a multi-pass effect (glow) needs the layer as it is now at its last pass: copy it aside (type -1 copies)
+        kept = this.target(`fxkeep${src.w}x${src.h}`, src.w, src.h);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, kept.fb);
+        gl.viewport(0, 0, kept.w, kept.h);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, src.tex);
+        gl.uniform1i(u.uSrc, 0);
+        gl.uniform1i(u.uType, -1);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        continue;
+      }
+      if (pass.useKept && kept) {
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, kept.tex);
+        if (u.uKept) gl.uniform1i(u.uKept, 1);
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, other.fb);
       gl.viewport(0, 0, other.w, other.h);
       gl.activeTexture(gl.TEXTURE0);
@@ -448,6 +466,7 @@ export class Renderer {
       if (u.uDir) gl.uniform2f(u.uDir, ...(pass.dir || [0, 0]));
       if (u.uTexel) gl.uniform2f(u.uTexel, 1 / src.w, 1 / src.h);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      if (pass.useKept && kept) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0); }
       [src, other] = [other, src];
     }
     gl.enable(gl.BLEND);
