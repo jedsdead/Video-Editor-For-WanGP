@@ -1473,8 +1473,19 @@ class RegenService:
                 + (" (its whole file)" if at_end else f" (its first {keep} frames)")
                 + f", with the settings' overlap of {overlap} frames, window and discard settings, and the prompt's tags. "
                 "Any continuation plugin (Latent Carry, Sliding Window Anchor...) runs as on the main page. The clip is kept whole up to the cut.")
+        # a last window that adds only a few frames costs a whole window's generation: say so, with lengths that don't
+        window = int(settings.get("sliding_window_size") or 0)
+        discard = int(settings.get("sliding_window_discard_last_frames") or 0)
+        step = window - overlap - discard
+        warn = ""
+        if window and step > 0 and total > window:
+            extra = (total - window) % step
+            if 0 < extra < 1.5 * gen_fps:
+                shorter, longer = (new - extra) / gen_fps, (new - extra + step) / gen_fps
+                warn = (f"The last sliding window would add only {extra} frames ({extra / gen_fps:.1f}s) for a whole window's generation time"
+                         f" (and with \"One clip per sliding window\", a clip that short): about {shorter:.1f}s or {longer:.1f}s of new footage fills its windows.")
         lengths = {"total": total, "new": new, "before": overlap, "after": 0, "newSeconds": new / gen_fps, "totalSeconds": total / gen_fps,
-                   "trimHead": cut, "trimTail": 0.0, "note": note}
+                   "trimHead": cut, "trimTail": 0.0, "note": note, "warn": warn}
         native = {"mediaId": item["id"], "file": item["path"], "cut": cut, "keep": keep, "overlap": overlap}
         info = {"mode": mode, "model": {"type": settings.get("model_type"), "name": self.host.model_name(settings.get("model_type"))}, "capabilities": caps,
                 "fps": gen_fps, "pins": [], "native": native, "lengths": lengths,
@@ -1610,9 +1621,54 @@ class RegenService:
         cuts = sorted({c for c in cuts if 2 <= c <= file_frames - 2})
         return {"cuts": [c / fps for c in cuts], "frames": cuts, "windows": len(cuts) + 1, "source": source}
 
+    def _plugin_window_clips(self, item, fps, file_frames):
+        """The Sliding Window Clips plugin's files for this generation (outputs/window_clips/<file name>/w01, w02...:
+        each window's own new frames with its part of the sound; w00 is the Source Video it continued), laid out on the
+        file: played back to back after w00 they are the file, frame for frame. [] when there are none or they don't
+        add up to this file."""
+        path = item.get("path") or ""
+        root = os.path.join(os.path.dirname(path), "window_clips")
+        stem = os.path.splitext(os.path.basename(path))[0]
+        try:
+            folders = [os.path.join(root, d) for d in os.listdir(root) if d == stem or (d.startswith(stem + "_") and d[len(stem) + 1:].isdigit())]
+        except OSError:
+            return []
+        for folder in sorted(folders, key=os.path.getmtime, reverse=True):
+            try:
+                names = sorted(n for n in os.listdir(folder) if re.fullmatch(r"w\d{2,}\.[A-Za-z0-9]+", n))
+            except OSError:
+                continue
+            clips = [n for n in names if not n.startswith("w00.")]
+            if len(clips) < 2:
+                continue
+            counts = [int(round(float(M.probe(os.path.join(folder, n)).get("duration") or 0) * fps)) for n in clips]
+            total = sum(counts)
+            source = file_frames - total
+            if total <= 0 or source < -2:
+                continue
+            w00 = [n for n in names if n.startswith("w00.")]
+            if w00:
+                src = int(round(float(M.probe(os.path.join(folder, w00[0])).get("duration") or 0) * fps))
+                if abs(src - source) > 2:
+                    continue
+            elif abs(source) > 2:
+                continue
+            out, at = [], max(0, source)
+            for name, n in zip(clips, counts):
+                out.append({"path": os.path.join(folder, name), "offset": at / fps, "start": at / fps, "end": (at + n) / fps, "endFrame": at + n, "frames": n})
+                at += n
+            out[-1]["end"], out[-1]["endFrame"] = file_frames / fps, file_frames
+            return out
+        return []
+
     def _window_renders(self, item, fps, file_frames):
-        """The add-on's full render of each sliding window of this file, in order: [{path, offset (seconds of the file
-        where the render's first frame falls), start / end (the part of the file that window makes), endFrame}]."""
+        """Each sliding window's own file, in order: the add-on's full render of each window, else the Sliding Window
+        Clips plugin's clips. [{path, offset (seconds of the file where the file's first frame falls), start / end (the
+        part of the file that window makes), endFrame}]."""
+        own = self._addon_window_renders(item, fps, file_frames)
+        return own or self._plugin_window_clips(item, fps, file_frames)
+
+    def _addon_window_renders(self, item, fps, file_frames):
         try:
             root = getattr(getattr(self.latents, "own", None), "root", None)
             if not root:

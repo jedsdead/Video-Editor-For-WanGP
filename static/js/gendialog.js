@@ -167,7 +167,7 @@ export async function openGenerate(app, mode, where, preset = {}) {
   const carryAudio = el("input", { type: "checkbox", checked: prefs.carryAudio !== false });
   const crossfade = el("input", { type: "checkbox", checked: prefs.crossfade !== false });
   const splitWindows = el("input", { type: "checkbox", checked: !!prefs.splitWindows });
-  const splitRow = el("label.rrow", { style: { marginLeft: "22px" } }, splitWindows, el("span", {}, "One clip per sliding window (cut where the windows meet)"));
+  const splitRow = el("label.rrow", { style: { marginLeft: "22px" } }, splitWindows, el("span", { title: "Each window becomes its own clip: its own file when the Sliding Window Clips plugin (or the editor's add-on) kept one, else cut from the finished file" }, "One clip per sliding window (cut where the windows meet; uses Sliding Window Clips' files when there are some)"));
   const windowJoin = el("input", { type: "checkbox", checked: prefs.windowJoin !== false });
   const joinRow = el("label.rrow", { style: { marginLeft: "22px" }, title: "Each window takes the previous one's last frames as motion context and holds its final 18 frames (and their sound) inside the new window with the denoise mask, so the seam falls inside one rendering. Uses an overlap of at least 35 frames and discards each window's last 4." },
     windowJoin, el("span", {}, "Join the windows as Motion + masked (seamless)"));
@@ -368,7 +368,7 @@ export async function openGenerate(app, mode, where, preset = {}) {
       const windows = info.windows || 1;
       // a length past one window turns sliding windows on (unless you've chosen yourself)
       if (slidingAllowed && !slidingTouched && windows > 1 && !sliding.checked) { sliding.checked = true; syncSliding(); }
-      if (!fresh && info.native) lengthNote.textContent = `${windows > 1 ? `${windows} sliding windows` : "One run"} of ${L.totalSeconds.toFixed(2)}s (${L.total} frames, ${info.native.overlap} of them the overlap with the clip): about ${L.newSeconds.toFixed(2)}s new (the prompt's /duration tags can change that).`;
+      if (!fresh && info.native) lengthNote.textContent = `${windows > 1 ? `${windows} sliding windows` : "One run"} of ${L.totalSeconds.toFixed(2)}s (${L.total} frames, ${info.native.overlap} of them the overlap with the clip): about ${L.newSeconds.toFixed(2)}s new (the prompt's /duration tags can change that).${L.warn ? ` ⚠ ${L.warn}` : ""}`;
       else if (!fresh) lengthNote.textContent = `${windows > 1 ? `${windows} sliding windows` : "One run"} of ${L.totalSeconds.toFixed(2)}s (${L.total} frames): ${motionPin ? "the join frame + " : L.before ? `${(L.before / info.fps).toFixed(2)}s pinned + ` : ""}${L.newSeconds.toFixed(2)}s new${L.after ? ` + ${(L.after / info.fps).toFixed(2)}s pinned` : ""}. ${L.note}`;
       modelNote.textContent = `Model: ${info.model.name}`;
       refsField.setSource(info.refs, srcCurrent.input.checked || !(settingsItem || s.left || s.right) ? "the Media Generator" : "the clip's settings");
