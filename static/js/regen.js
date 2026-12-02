@@ -223,6 +223,7 @@ export class RegenJobs {
         if (!native) M.edit("Blend the joins", () => this.crossfadeJoins(job, M.getClip(tid)), { coalesceKey: `xf-${job.id}` });
         M.select([tid]);
         toast(`${job.mode[0].toUpperCase() + job.mode.slice(1)} added${placedNote} · seed ${job.seed}`);
+        if (job.note) toast(job.note, "warn", 9000);
         this.rateSeams(tid);
         if (!native && (job.request?.joinMatch ?? job.request?.levelLock) !== false) this.matchJoins(tid);
         else M.edit("Join match", () => { const l = M.getClip(tid); if (l) delete l.level; });

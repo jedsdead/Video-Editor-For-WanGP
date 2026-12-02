@@ -1484,6 +1484,47 @@ class RegenService:
                 "available": ok, "reason": reason, "h3": self.host.h3_status() if hasattr(self.host, "h3_status") else {"installed": False}}
         return info, settings, model_def
 
+    def _native_source(self, info, settings, folder):
+        """WanGP keeps a Source Video in its file and reads only the frames it continues from, unless something makes it
+        load the whole video (Spatial / Temporal Upsampling that takes a video in one piece, an HDR output): then every
+        frame sits in RAM at the output size, and a long clip (each WanGP default extend's file holds the clip it continued
+        too) can need far more than the computer has. In that case only the clip's last seconds up to the cut are handed
+        over, which loses Latent Carry's saved latents for this run (they belong to the whole file) but not the join."""
+        native = dict(info["native"])
+        try:
+            from postprocessing import chunking
+            temporal, spatial = settings.get("temporal_upsampling") or "", settings.get("spatial_upsampling") or ""
+            reasons = list(chunking.whole_video_reasons(temporal, spatial))
+            pixel_growth = chunking.growth(temporal, spatial)[1]
+        except Exception:                                          # noqa: BLE001  (outside WanGP or an older one)
+            reasons = ["upsampling"] if (settings.get("temporal_upsampling") or settings.get("spatial_upsampling")) else []
+            pixel_growth = 4.0 if reasons else 1.0
+        if "&" in str(settings.get("video_prompt_type") or ""):
+            reasons.append("HDR")
+        fps = info["fps"]
+        frames = int(round(native["cut"] * fps))
+        tail = max(5.0, (native["overlap"] + 17) / fps)
+        if not reasons or native["cut"] <= tail + 1 / fps:
+            return native, None
+        try:
+            w, h = (int(v) for v in str(settings.get("resolution") or "1280x720").lower().split("x")[:2])
+        except ValueError:
+            w, h = 1280, 720
+        # float frames at the output size (a VAE upsampler can double each side), and a copy while they are resized
+        need = frames * w * h * 3 * 4 * pixel_growth * 4 * 2
+        try:
+            import psutil
+            room = psutil.virtual_memory().available
+        except Exception:                                          # noqa: BLE001
+            room = 16 * 2**30
+        if need < 0.4 * room:
+            return native, None
+        a = max(0.0, native["cut"] - tail)
+        path = extract_video(native["file"], a, native["cut"], os.path.join(folder, "source_tail.mp4"))
+        note = (f"WanGP would load all {frames} frames of the clip in memory ({', '.join(reasons)}), about {need / 2**30:.0f} GB: "
+                f"only its last {native['cut'] - a:.1f}s are handed over (Latent Carry's saved latents can't be used for this run)")
+        return {**native, "file": path, "keep": None, "tailFrom": a}, note
+
     def _native_task(self, info, settings, model_def, req, prompt, seed, folder, images):
         native = info["native"]
         # the settings as they are: build_task would fit a long run into one window, which WanGP's page doesn't do
@@ -1689,8 +1730,12 @@ class RegenService:
     def _submit_native(self, info, settings, model_def, req, prompt, seed, job_id, folder, images):
         if images.get("start_image"):
             raise ValueError("WanGP default continues the clip itself, so it can't also take a start image")
+        native, tail_note = self._native_source(info, settings, folder)
+        lengths = dict(info["lengths"])
+        if tail_note:
+            info = {**info, "native": native}
+            lengths["trimHead"] = native["cut"] - native["tailFrom"]       # the file returned starts at the tail
         task = self._native_task(info, settings, model_def, req, prompt, seed, folder, images)
-        lengths, native = info["lengths"], info["native"]
         # no pins: the add-on only keeps each window's render (for "One clip per sliding window") and the interim files
         spec = {"pins": [], "mode": info["mode"], "native": True, "jobId": job_id, "partialDir": folder}
         with open(os.path.join(folder, "task.json"), "w", encoding="utf-8") as handle:
@@ -1702,6 +1747,9 @@ class RegenService:
                "trimHead": lengths["trimHead"], "trimTail": 0.0, "newSeconds": lengths["newSeconds"],
                "prompt": prompt, "model": info["model"]["name"], "audio": "new", "media": None, "error": None,
                "request": {k: v for k, v in req.items() if k not in ("prompt",)}}
+        if tail_note:
+            job["note"] = tail_note
+            print(f"[Video Editor] {tail_note}")
         with self.lock:
             self.jobs[job_id] = job
             self._save()
