@@ -245,21 +245,43 @@ class MediaRegistry:
         with self.lock:
             return self.items.get(media_id)
 
-    def register(self, path):
+    def forget_path(self, path):
+        """Drop the entry (and cached proxies, thumbnails...) of a file the editor made only for a while."""
+        import shutil
+        path = os.path.abspath(path)
+        with self.lock:
+            ids = [k for k, v in self.items.items() if os.path.abspath(v.get("path") or "") == path]
+            for k in ids:
+                self.items.pop(k, None)
+            if ids:
+                self._save()
+        for k in ids:
+            shutil.rmtree(os.path.join(self.cache_dir, k), ignore_errors=True)
+
+    def register(self, path, light=False):
+        """light: a file shown only for a while (a generation's interim windows): no proxy is made for it."""
         path = os.path.abspath(path)
         if not os.path.isfile(path):
             raise FileNotFoundError(path)
         media_id = self.make_id(path)
         with self.lock:
             existing = self.items.get(media_id)
+            # (an interim file registered light, now kept as a result: it gets its proxy after all)
+            upgrade = existing and not light and existing.get("kind") == "video" and existing.get("proxy") == "none"
+            if upgrade and not existing.get("missing"):
+                existing["proxy"] = "pending"
+                self._save()
             if existing and not existing.get("missing") and all(existing.get(k) in ("ready", "none") for k in ("proxy", "thumbs", "wave")):
                 return existing
+        if upgrade and not existing.get("missing"):
+            self.pool.submit(self._process, media_id)
+            return existing
         info = probe(path)
         meta = read_wangp_metadata(path) if info["kind"] in ("video", "image") else None
         item = {"id": media_id, "name": os.path.basename(path), "path": path, **info,
                 "proxy": "none", "thumbs": "none", "wave": "none", "has_metadata": bool(meta)}
         if info["kind"] == "video":
-            item["proxy"] = "pending"
+            item["proxy"] = "none" if light else "pending"
             item["thumbs"] = "pending"
         if info["has_audio"] or info["kind"] == "audio":
             item["wave"] = "pending"

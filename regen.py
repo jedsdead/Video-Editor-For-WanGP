@@ -1146,6 +1146,8 @@ class RegenService:
         job = self.jobs.get(job_id)
         if job is None or len(paths) <= int(job.get("partialCount") or 0):
             return
+        if int(job.get("windows") or 0) == 1:
+            return      # one window: its interim file is the finished one, nothing to show while it runs
         try:
             folder = os.path.join(self.root, job_id)
             live = job.get("live") or None
@@ -1168,7 +1170,9 @@ class RegenService:
                 ends.append(duration)
             if not live:
                 return
-            item = self.registry.register(live["path"])
+            # (no proxy for these: they're shown only while the run goes on, and making one would compete with the
+            # finished file's, and with playback, as the run ends)
+            item = self.registry.register(live["path"], light=True)
             self._update(job_id, partialCount=len(paths), live=live, liveMedia=self.registry.public(item), liveWindows=len(paths),
                          windowEnds=ends)
         except Exception as error:
@@ -1757,7 +1761,7 @@ class RegenService:
             if int(task.get("sliding_window_discard_last_frames") or 0) < 4:
                 task["sliding_window_discard_last_frames"] = 4
         # the add-on copies each window's interim file here, so the timeline can show the run as it goes
-        spec.update(jobId=job_id, partialDir=folder)
+        spec.update(jobId=job_id, partialDir=folder, windows=int(info.get("windows") or 0))
         if any(p["kind"] in ("masked", "both") for p in info["pins"]) or window_join:
             try:
                 width, height = (int(v) for v in str(task.get("resolution") or "").lower().split("x"))
@@ -1769,7 +1773,7 @@ class RegenService:
         with open(os.path.join(folder, "task.json"), "w", encoding="utf-8") as handle:
             json.dump({"settings": task, "plugin_data": {"video_editor": spec}}, handle, indent=1, default=str)
         job = {"id": job_id, "status": "queued", "progress": 0.0, "message": "Queued in WanGP…", "created": time.time(),
-               "project": req.get("project"), "kind": "compose", "mode": info["mode"], "seed": seed,
+               "project": req.get("project"), "kind": "compose", "mode": info["mode"], "seed": seed, "windows": int(info.get("windows") or 0),
                "clipId": req.get("clipId"), "trackId": req.get("trackId"), "place": req.get("place"),
                "left": {**(req.get("left") or {}), "cut": next((p["cut"] for p in info["pins"] if p["place"] == "before" and p["kind"] != "history"), None)} if req.get("left") else None,
                "right": {**(req.get("right") or {}), "cut": next((p["cut"] for p in info["pins"] if p["place"] == "after"), None)} if req.get("right") else None,
@@ -1793,11 +1797,11 @@ class RegenService:
             lengths["trimHead"] = native["cut"] - native["tailFrom"]       # the file returned starts at the tail
         task = self._native_task(info, settings, model_def, req, prompt, seed, folder, images)
         # no pins: the add-on only keeps each window's render (for "One clip per sliding window") and the interim files
-        spec = {"pins": [], "mode": info["mode"], "native": True, "jobId": job_id, "partialDir": folder}
+        spec = {"pins": [], "mode": info["mode"], "native": True, "jobId": job_id, "partialDir": folder, "windows": int(info.get("windows") or 0)}
         with open(os.path.join(folder, "task.json"), "w", encoding="utf-8") as handle:
             json.dump({"settings": task, "plugin_data": {"video_editor": spec}}, handle, indent=1, default=str)
         job = {"id": job_id, "status": "queued", "progress": 0.0, "message": "Queued in WanGP…", "created": time.time(),
-               "project": req.get("project"), "kind": "compose", "mode": info["mode"], "seed": seed, "native": True,
+               "project": req.get("project"), "kind": "compose", "mode": info["mode"], "seed": seed, "native": True, "windows": int(info.get("windows") or 0),
                "clipId": req.get("clipId"), "trackId": req.get("trackId"), "place": req.get("place"),
                "left": {**(req.get("left") or {}), "cut": native["cut"]}, "right": None, "pins": [],
                "trimHead": lengths["trimHead"], "trimTail": 0.0, "newSeconds": lengths["newSeconds"],
@@ -2004,9 +2008,27 @@ class RegenService:
                 raise ValueError("The regeneration is still running")
             self.jobs.pop(job_id, None)
             self._save()
+        if job:
+            self._drop_interim(job)
 
-
-class NoHost:
+    def _drop_interim(self, job):
+        """A finished job's interim files (each window's copy of the growing video, the live joins): forgotten by the
+        media index with their caches, and deleted, unless one of them became the job's result (a stopped run)."""
+        folder = os.path.join(self.root, job["id"])
+        keep = os.path.abspath(((job.get("media") or {}).get("path")) or "")
+        try:
+            names = [n for n in os.listdir(folder) if re.fullmatch(r"(window|live)_\d+\.\w+", n)]
+        except OSError:
+            return
+        for name in names:
+            path = os.path.abspath(os.path.join(folder, name))
+            if path == keep:
+                continue
+            try:
+                self.registry.forget_path(path)
+                os.remove(path)
+            except OSError:
+                pass
     """Used when the editor runs outside WanGP (or WanGP's queue can't be reached)."""
 
     def available(self):

@@ -47,7 +47,7 @@ import traceback
 
 import numpy as np
 
-VERSION = "3.9"
+VERSION = "3.95.3"
 PLUGIN_KEY = "video_editor"                 # plugin_data key the editor's tasks carry
 GRID = 17                                   # pixel frames per VAE clip
 LATENTS_PER_CLIP = 5
@@ -1571,8 +1571,8 @@ def _keep_partial(job, path):
     it goes, and keeps the finished windows if it is stopped. WanGP may delete or overwrite its interim files."""
     spec = job.get("spec") or {}
     folder, job_id = spec.get("partialDir"), spec.get("jobId")
-    if not folder or not job_id or not os.path.isfile(path):
-        return
+    if not folder or not job_id or not os.path.isfile(path) or int(spec.get("windows") or 0) == 1:
+        return      # (one window: nothing to show while it runs, and the copy of a big file would only cost time)
     try:
         import shutil
         with _LOCK:
