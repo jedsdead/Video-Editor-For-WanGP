@@ -67,7 +67,8 @@ export class Playback {
     // the GPU: start them afresh when one finishes.
     bus.on("generation-finished", () => setTimeout(() => this.reloadViewer("a generation finished"), 500));
     new ResizeObserver(() => this.layout()).observe(stage);
-    document.addEventListener("visibilitychange", () => { if (document.hidden) this.pause(); });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) this.pause(); else this.wakeAudio(); });
+    window.addEventListener("focus", () => this.wakeAudio());
     requestAnimationFrame((t) => this.tick(t));
   }
 
@@ -162,7 +163,43 @@ export class Playback {
       this.makeLoudnessMeter(this.master);
       for (const entry of this.pool.values()) if (entry.kind === "audio") this.connectAudio(entry);
     }
-    if (this.ctx.state === "suspended") this.ctx.resume();
+    this.wakeAudio();
+  }
+
+  // After the computer has been left alone for a while the sound device can go to sleep under the editor's audio
+  // graph: the context says "suspended" / "interrupted", or says "running" while its clock stands still. Every clip's
+  // player then waits on it, so playback stutters (until something else, like a video on WanGP's page, wakes the
+  // device). Wake it when the editor comes back into view, when play starts, and whenever its clock stops while playing.
+  wakeAudio() {
+    const ctx = this.ctx;
+    if (ctx && ctx.state !== "running" && ctx.state !== "closed") ctx.resume().catch(() => {});
+  }
+  watchAudioClock(now) {
+    const ctx = this.ctx;
+    if (!ctx || !this.playing || this.rate !== 1) { this.clockSeen = null; return; }
+    const seen = this.clockSeen;
+    if (!seen || ctx.currentTime !== seen.ctx) { this.clockSeen = { ctx: ctx.currentTime, wall: now }; return; }
+    if (now - seen.wall < 500 || now - (this.clockFixed || 0) < 1500) return;
+    this.clockFixed = now;
+    this.clockSeen = null;
+    const stuckAgain = now - (this.clockFirstFix || 0) < 6000;
+    diag("sound clock stopped", { state: ctx.state, rebuilt: stuckAgain });
+    if (!stuckAgain) {      // first try: suspend and resume, which reopens the sound device
+      this.clockFirstFix = now;
+      ctx.suspend().then(() => ctx.resume()).catch(() => {});
+      return;
+    }
+    // still stopped: a fresh audio graph (its players have to be built again with it)
+    this.clockFirstFix = 0;
+    const playing = this.playing;
+    if (playing) this.pause();
+    this.resetPool();
+    try { ctx.close(); } catch { /* already closed */ }
+    this.ctx = null;
+    this.strips = new Map();          // the mixer strips and the pitch worklet belong to the old context
+    this.pitchState = null;
+    this.dirty = true;
+    if (playing) this.play();
   }
 
   // EQ (low shelf, peaking, high shelf) and compressor with makeup gain, fed by `input`.
@@ -858,6 +895,7 @@ export class Playback {
     requestAnimationFrame((t) => this.tick(t));
     if (!P()) return;
     if (this.playing && window.innerWidth === 0) this.pause();
+    this.watchAudioClock(now);
     if (this.playing) {
       let t = this.timeStart + this.rate * (now - this.wallStart) / 1000;
       const [start, end] = this.playRange();

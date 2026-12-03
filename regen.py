@@ -2029,6 +2029,9 @@ class RegenService:
                 os.remove(path)
             except OSError:
                 pass
+
+
+class NoHost:
     """Used when the editor runs outside WanGP (or WanGP's queue can't be reached)."""
 
     def available(self):
