@@ -47,7 +47,7 @@ import traceback
 
 import numpy as np
 
-VERSION = "3.95.3"
+VERSION = "3.95.5"
 PLUGIN_KEY = "video_editor"                 # plugin_data key the editor's tasks carry
 GRID = 17                                   # pixel frames per VAE clip
 LATENTS_PER_CLIP = 5
@@ -1544,7 +1544,14 @@ def _wrap_save_video(original):
                     parts = [t for t in parts if t is not None and hasattr(t, "dim") and t.dim() in (4, 5)]
                     if parts:
                         fp = np.concatenate([fingerprints(t) for t in parts], 0)
-                        job.setdefault("segments", []).append({"frames": int(len(fp)), "fp": fp})
+                        segments = job.setdefault("segments", [])
+                        # WanGP 20.40 can encode a Source Video's first window twice (NVENC and the CPU) and keep the
+                        # one that matches the source: the same frames saved again aren't another window
+                        last = segments[-1]["fp"] if segments else None
+                        if last is None or last.shape != fp.shape or not np.array_equal(last, fp):
+                            segments.append({"frames": int(len(fp)), "fp": fp})
+                        else:
+                            _count("segment_encoded_twice")
                     return original(*args, **kwargs)
                 tensor = values.get("tensor")
                 # WanGP passes the frames as one tensor, or as the list of per-window chunks it has gathered
