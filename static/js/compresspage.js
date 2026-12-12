@@ -205,7 +205,8 @@ export class CompressPage {
     if (r.error) { box.append(el("div.warn", {}, r.error)); return; }
     if (r.kind === "audio") {
       if (r.kbps) box.append(el("div", {}, `${Math.round(r.kbps)} kbps`));
-      if (r.estimate) box.append(el("div", {}, `about ${fmtBytes(r.estimate)}${this.settings.audio.mode === "target" ? " (never over the target)" : ""}`));
+      const lossless = (this.status?.audioFormats || []).find(x => x.key === this.settings.audio.format)?.lossless;
+      if (r.estimate) box.append(el("div", {}, `about ${fmtBytes(r.estimate)}${this.settings.audio.mode === "target" && !lossless ? " (never over the target)" : ""}`));
     } else if (r.kind === "image") {
       box.append(el("div", {}, `${r.width} × ${r.height}`), el("div", {}, `${fmtBytes(r.estimate)}${r.quality ? ` at quality ${r.quality}` : ""}${item.info?.size ? ` (${Math.round(100 * r.estimate / item.info.size)}% of the original)` : ""}`));
     } else {

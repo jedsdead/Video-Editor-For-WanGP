@@ -825,6 +825,8 @@ AUDIO_FORMATS = {
     "aac": ("AAC (M4A)", ".m4a", ["-c:a", "aac"], False, (32, 512)),
     "opus": ("Opus (smallest for its quality)", ".opus", ["-c:a", "libopus", "-vbr", "on"], False, (12, 510)),
     "flac": ("FLAC (lossless)", ".flac", ["-c:a", "flac", "-compression_level", "8"], True, (0, 0)),
+    "wav": ("WAV (uncompressed, 16-bit)", ".wav", ["-c:a", "pcm_s16le"], True, (0, 0)),
+    "wav24": ("WAV (uncompressed, 24-bit)", ".wav", ["-c:a", "pcm_s24le"], True, (0, 0)),
 }
 
 
@@ -860,7 +862,13 @@ def audio_plan(info, settings):
     label, ext, args, lossless, (lo, hi) = AUDIO_FORMATS.get(settings.format, AUDIO_FORMATS["mp3"])
     out = {"format": settings.format, "ext": ext, "kbps": 0.0, "estimate": 0, "error": "", "notes": []}
     if lossless:
-        out["notes"].append("lossless: the size depends on the sound (about half of WAV)")
+        if settings.format.startswith("wav"):
+            rate = settings.sample_rate or info.get("sample_rate") or 48000
+            channels = settings.channels or info.get("channels") or 2
+            out["estimate"] = int(info["duration"] * rate * channels * (3 if settings.format == "wav24" else 2) + 1024)
+            out["notes"].append("uncompressed: for editing or other programs rather than a small file")
+        else:
+            out["notes"].append("lossless: the size depends on the sound (about half of WAV)")
         return out
     if settings.mode == "target":
         budget = float(settings.target_size) * UNITS.get(settings.target_unit, MB)
