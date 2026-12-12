@@ -14,6 +14,7 @@ from fastapi import Body, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import compressor as CP
 from . import luts as L
 from . import media as M
 from . import render as R
@@ -59,6 +60,7 @@ class EditorService:
         self.export_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video_editor_export")
         self.lock = threading.Lock()
         self.regen = RG.RegenService(self.registry, self.data_root, host or RG.NoHost())
+        self.compress = CP.CompressService(self.data_root, self.registry, self.temp_dir, R)
 
 
 def create_app(get_config, host=None):
@@ -847,6 +849,60 @@ def create_app(get_config, host=None):
             raise HTTPException(404, "Unknown job")
         job.cancel_event.set()
         return job.public()
+
+    # ------------------------------------------------------------------ compress page
+    def _bad(fn):
+        try:
+            return fn()
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+    @app.get("/api/compress/status")
+    def compress_status():
+        return service.compress.status()
+
+    @app.get("/api/compress/items")
+    def compress_items():
+        return service.compress.list()
+
+    @app.post("/api/compress/add")
+    def compress_add(payload: dict = Body(...)):
+        source = dict(payload.get("source") or {})
+        if source.get("kind") == "media":          # a media bin item: its file
+            item = service.registry.get(source.get("mediaId") or "") or {}
+            source = {"kind": "file", "path": item.get("path"), "name": item.get("name")}
+        return _bad(lambda: service.compress.add(source, payload.get("settings") or {}))
+
+    @app.post("/api/compress/estimate")
+    def compress_estimate(payload: dict = Body(...)):
+        return _bad(lambda: service.compress.estimate(payload.get("id"), payload.get("settings") or {}))
+
+    @app.post("/api/compress/{item_id}/settings")
+    def compress_settings(item_id: str, payload: dict = Body(...)):
+        return _bad(lambda: service.compress.update_settings(item_id, payload.get("settings") or {}))
+
+    @app.post("/api/compress/{item_id}/cancel")
+    def compress_cancel(item_id: str):
+        return service.compress.cancel(item_id)
+
+    @app.post("/api/compress/{item_id}/remove")
+    def compress_remove(item_id: str):
+        return service.compress.remove(item_id)
+
+    @app.get("/api/compress/{item_id}/file")
+    def compress_file(item_id: str):
+        path = _bad(lambda: service.compress.output_path(item_id))
+        return FileResponse(path, filename=os.path.basename(path))
+
+    @app.post("/api/compress/{item_id}/import")
+    def compress_import(item_id: str):
+        path = _bad(lambda: service.compress.output_path(item_id))
+        return service.registry.public(service.registry.register(path))
+
+    @app.post("/api/compress/{item_id}/copy")
+    def compress_copy(item_id: str, payload: dict = Body(...)):
+        path = _bad(lambda: service.compress.output_path(item_id))
+        return {"path": _bad(lambda: CP.copy_to_folder(path, payload.get("folder")))}
 
     @app.get("/api/exports/{name}")
     def get_export(name: str):

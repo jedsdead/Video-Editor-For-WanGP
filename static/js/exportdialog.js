@@ -5,15 +5,24 @@ import { api, el, modal, toast, timecode, clamp } from "./util.js";
 
 const HEIGHTS = [["project", "Project size"], [480, "480p"], [720, "720p"], [1080, "1080p"], [1440, "1440p"], [2160, "2160p (4K)"]];
 
-export async function openExportDialog(app) {
+export async function openExportDialog(app, { clips: clipIds = null } = {}) {
   // hardware encoders are found in the background after start-up: pick them up if the status predates that
   if (app.status && !app.status.codecsReady) app.status = await api("api/status").catch(() => app.status);
   const p = P();
   if (!p.clips.length) { toast("The timeline is empty", "warn"); return; }
   const saved = p.exportDefaults || {};
+  // clips on their own (Export this clip / selected clips): one linked pair counts once
+  const chosen = [];
+  for (const id of clipIds || []) {
+    const c = M.getClip(id);
+    if (!c || (c.linkId && chosen.some(x => x.linkId === c.linkId))) continue;
+    const partner = c.linkId ? (clipIds || []).map(i => M.getClip(i)).find(x => x && x.linkId === c.linkId && M.trackKind(x.trackId) === "video") : null;
+    chosen.push(partner || c);
+  }
+  const clipName = (c) => (c.name || M.mediaOf(c)?.name || "clip").replace(/\.(mp4|mkv|mov|webm|avi|m4v|png|jpe?g|webp|wav|mp3|m4a|flac)$/i, "");
   const status = app.status || {};
   const s = p.settings;
-  const name = el("input", { type: "text", value: saved.filename || p.name || "export", style: { width: "100%" } });
+  const name = el("input", { type: "text", value: chosen.length === 1 ? clipName(chosen[0]) : saved.filename || p.name || "export", style: { width: "100%" } });
   const size = el("select", {}, HEIGHTS.map(([v, l]) => el("option", { value: v, selected: String(saved.size ?? "project") === String(v) }, l)));
   const sizeNote = el("span.dim");
   const fpsSel = el("select", {}, [["project", `Project (${s.fps} fps)`], [24, "24"], [25, "25"], [30, "30"], [48, "48"], [50, "50"], [60, "60"]]
@@ -28,10 +37,13 @@ export async function openExportDialog(app) {
   const qualityVal = el("span.dim");
   const hasRange = !!state.range && state.range.end > state.range.start;
   const hasInOut = p.inPoint !== null || p.outPoint !== null;
+  const span = (c) => M.clipEnd(c) - c.start;
   const range = el("select", {},
+    chosen.length ? el("option", { value: "clips", selected: true }, chosen.length === 1 ? `This clip on its own (${timecode(span(chosen[0]), s.fps)})` : `The ${chosen.length} clips, each as its own file`) : null,
+    chosen.length > 1 ? el("option", { value: "clipsTogether" }, "The clips together, on their own (one file)") : null,
     el("option", { value: "all" }, `Whole timeline (${timecode(M.timelineEnd(), s.fps)})`),
-    hasInOut ? el("option", { value: "inout", selected: true }, "In to out points") : null,
-    hasRange ? el("option", { value: "range", selected: !hasInOut }, "Range selection") : null);
+    hasInOut ? el("option", { value: "inout", selected: !chosen.length }, "In to out points") : null,
+    hasRange ? el("option", { value: "range", selected: !hasInOut && !chosen.length }, "Range selection") : null);
   const interp = el("select", {}, [["blend", "Frame blend"], ["rife", `Optical flow (RIFE)${status.rife ? "" : " – model not downloaded yet"}`], ["nearest", "Nearest frame"]]
     .map(([v, l]) => el("option", { value: v, selected: (saved.interpolation || "blend") === v }, l)));
   const updateNotes = () => {
@@ -86,10 +98,14 @@ export async function openExportDialog(app) {
     let a = 0, b = 0;
     if (range.value === "inout") { a = p.inPoint ?? 0; b = p.outPoint ?? M.timelineEnd(); }
     if (range.value === "range") { a = state.range.start; b = state.range.end; }
-    const options = { filename: name.value.trim() || "export", width: w, height: h, fps: fpsSel.value === "project" ? s.fps : parseFloat(fpsSel.value),
+    if (range.value === "clipsTogether") { a = Math.min(...chosen.map(c => c.start)); b = Math.max(...chosen.map(c => M.clipEnd(c))); }
+    if (range.value === "clips" && chosen.length > 1) return startEach(w, h);
+    if (range.value === "clips") { a = chosen[0].start; b = M.clipEnd(chosen[0]); }
+    const only = ["clips", "clipsTogether"].includes(range.value) ? chosen.map(c => c.id) : null;
+    const options = { onlyClips: only, filename: name.value.trim() || "export", width: w, height: h, fps: fpsSel.value === "project" ? s.fps : parseFloat(fpsSel.value),
                       codec: codec.value, quality: parseInt(quality.value, 10), start: a, end: b, interpolation: interp.value,
                       loudness: loudness.value === "off" ? null : parseFloat(loudness.value), at: state.playhead };
-    P().exportDefaults = { filename: options.filename, size: size.value, fps: fpsSel.value, codec: codec.value, quality: options.quality, interpolation: interp.value, loudness: loudness.value };
+    if (!only) P().exportDefaults = { filename: options.filename, size: size.value, fps: fpsSel.value, codec: codec.value, quality: options.quality, interpolation: interp.value, loudness: loudness.value };
     bus.emit("change");
     exportBtn.disabled = true;
     progressBox.hidden = false;
@@ -100,6 +116,35 @@ export async function openExportDialog(app) {
     } catch (e) { message.textContent = `Could not start: ${e.message}`; exportBtn.disabled = false; return; }
     const cancelBtn = el("button.small", { onclick: () => api(`api/jobs/${job.id}/cancel`, { method: "POST" }).catch(() => {}) }, "Cancel export");
     result.append(cancelBtn);
+    poll();
+  };
+  // several clips, each its own file: queued one after another; the dialog follows them all
+  const startEach = async (w, h) => {
+    exportBtn.disabled = true;
+    progressBox.hidden = false;
+    result.innerHTML = "";
+    const jobs = [];
+    for (const c of chosen) {
+      const options = { onlyClips: [c.id], filename: `${name.value.trim() || "clip"}_${clipName(c)}`.replace(/[\\/:*?"<>|]+/g, "_"), width: w, height: h,
+        fps: fpsSel.value === "project" ? s.fps : parseFloat(fpsSel.value), codec: codec.value, quality: parseInt(quality.value, 10), start: c.start, end: M.clipEnd(c),
+        interpolation: interp.value, loudness: loudness.value === "off" ? null : parseFloat(loudness.value), at: state.playhead };
+      try { jobs.push(await api("api/export", { method: "POST", body: { project: P(), options } })); } catch (e) { toast(e.message, "error"); }
+    }
+    timer = setInterval(async () => {
+      const now = await Promise.all(jobs.map(j => api(`api/jobs/${j.id}`).catch(() => j)));
+      jobs.splice(0, jobs.length, ...now);
+      const total = now.reduce((sum, j) => sum + (["done", "error", "cancelled"].includes(j.status) ? 1 : j.progress || 0), 0);
+      progress.firstChild.style.width = `${Math.round(100 * total / Math.max(1, now.length))}%`;
+      const done = now.filter(j => ["done", "error", "cancelled"].includes(j.status)).length;
+      message.textContent = `${done} of ${now.length} clips exported`;
+      result.innerHTML = "";
+      for (const j of now) result.append(el("div", { style: { fontSize: "12px", margin: "3px 0" } },
+        j.status === "done" ? el("a", { href: `api/exports/${encodeURIComponent(j.name)}`, download: j.name }, j.name) : el("span", {}, j.name),
+        el("span.dim", {}, `  ${j.status === "done" ? "saved" : j.status === "error" ? j.error || "failed" : j.status === "cancelled" ? "cancelled" : `${Math.round((j.progress || 0) * 100)}%`}`)));
+      if (done === now.length) { clearInterval(timer); exportBtn.disabled = false; toast(`${now.length} clips exported`); }
+    }, 700);
+  };
+  const poll = () => {
     timer = setInterval(async () => {
       try { job = await api(`api/jobs/${job.id}`); } catch (_) { return; }
       progress.firstChild.style.width = `${Math.round(job.progress * 100)}%`;

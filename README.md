@@ -2,7 +2,7 @@
 
 A multi-track video editor that runs as a plugin inside [WanGP](https://github.com/deepbeepmeep/Wan2GP), in its own tab. Cut your generations together, grade them, mix the audio and export, without leaving WanGP.
 
-**Version 3.9** · by jedsdeadbaby · MIT licence
+**Version 4.0** · by jedsdeadbaby · MIT licence
 
 ![The Edit page: media bin, viewer, inspector and a multi-track timeline](docs/screenshots/edit.png)
 
@@ -180,12 +180,19 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
 - **Audio only** (WAV, MP3 or AAC) and **still frame** (PNG or JPEG at the playhead).
 - **Loudness normalisation** to -14, -16, -23 or -24 LUFS with a -1 dBFS peak limiter. Every export reports its measured loudness.
 - The whole timeline, in/out points or a range selection.
+- **Export clips on their own:** right-click a clip (or several) → **Export this clip… / Export selected clips…** renders just that clip with its linked sound, effects, grade and transform, over its own length. With several, each can be its own file or they can go together in one.
 - Rendered on the GPU from the original files.
 - **De-click:** hard audio cuts get a 5 ms taper either side so the waveform never jumps; joins where the audio carries straight on, or a transition covers the cut, are left alone.
 - **Self-check:** after every export the file is read back: its length against the timeline, any decoding errors, black stretches longer than a second, and its loudness and true peak, listed in the export dialog.
 - **Disk space:** exports, generations and final renders check there's room first and say how much is needed.
 - **Hand-off to Resolve or Premiere** (File → Export for other editors): **FCP 7 XML** (tracks, cuts, speed and reverse, opacity, volume, dissolves, audio crossfades, markers, clips turned off) or a **CMX 3600 EDL** of V1. Grades, effects, titles and keyframes stay in this editor; the export lists what didn't carry over. Check speed changes after importing.
 - **Collect project** (File): a ZIP of the project, every file it uses (from all its timelines) and its LUTs, to move it to another machine. **File → Open collected project…** unpacks one and relinks it.
+
+**Compress page** (Shift+8)
+- Makes small files: the Video Compressor plugin's engine, built into the editor with a queue. Pick a **target file size** (10, 25, 50, 100 or 500 MB in one click, or any size in MB or MiB) and the bitrate is worked out, the result measured, and re-encoded if needed so it lands as close as possible **without going over**. Or use variable bitrate, constant bitrate or constant quality.
+- **Encoders:** H.264, H.265, AV1 and VP9 on the CPU, and NVENC, AMF, Quick Sync, VAAPI or VideoToolbox on the GPU; only the ones that work on your computer are listed. Speed preset, resolution (short side, never upscaled), frame rate, sound (AAC 96 to 320 kbps, copied as it is, or none), container, and keeping WanGP's metadata.
+- **What to compress:** **+ Timeline** (the whole timeline, or its in to out part), **+ Selected clips** (each clip on its own), **+ Media bin file**, or **+ File…** (any video by its path). From the timeline, **File → Compress the timeline…** and a clip's right-click **Compress this clip** send them there too. Timeline parts are rendered first (high quality) and then compressed.
+- Before you start, the settings panel estimates the bitrate, the size and the quality to expect for the selected item, and warns when a target is too small for its length. Each finished file shows its size against the target and can be **downloaded**, **added to the media bin** or **copied to a folder**; **Again** makes another version with the current settings.
 
 **Layout**
 - Media, Transitions, Effects, Markers, Inspector, Colour, Scopes and Mixer panels can each be moved to the left, right or bottom dock, onto the **stage** (the area under the viewer on the Colour and Audio pages, where the Shots strip lives), **floated** as a movable, resizable window, or hidden.
@@ -255,6 +262,7 @@ Everything is stored in `<WanGP output folder>/video_editor/`:
 |---|---|
 | `projects/` | Saved projects (JSON) |
 | `exports/` | Finished exports |
+| `compressed/` | Files made on the Compress page |
 | `media/` | Files you uploaded with *Import files* |
 | `luts/` | Imported `.cube` LUTs |
 | `cache/` | Preview proxies (including reversed ones), thumbnails and waveforms; safe to delete |
@@ -276,3 +284,5 @@ MIT. See [LICENSE](LICENSE).
 The timeline generation features were inspired by [comfyui-obvpm-timeline](https://github.com/chanon/comfyui-obvpm-timeline) by chanon, a timeline for MiniMax H3 in ComfyUI. Its design and published findings shaped the ideas behind extending, prepending, bridging and filling with pinned frames, masked joins and handing over inside the held window, seam ratings, takes and lineage, crossfading a join across the frames both sides rendered, correcting exposure at joins, and de-clicking hard audio cuts. Thank you for sharing that work.
 
 No code from that project is included here. The Video Editor's implementations were written independently for WanGP: masked joins use WanGP's own Denoise Control Video masking, and Join match is its own method.
+
+The Compress page's engine is ported from the Video Compressor plugin for WanGP (also by jedsdeadbaby, MIT).

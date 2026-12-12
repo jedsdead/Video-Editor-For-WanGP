@@ -829,8 +829,17 @@ class ExportJob:
 
     # ----------------------------------------------------------------- main
     def _run(self):
-        tl = Timeline(self.project, self.registry)
         opts = self.options
+        project = self.project
+        if opts.get("onlyClips"):
+            # chosen clips on their own (Export clip / a clip sent to the compressor): with their linked partners, and
+            # only the transitions between them
+            ids = {str(i) for i in opts["onlyClips"]}
+            links = {c.get("linkId") for c in project.get("clips", []) if c.get("id") in ids and c.get("linkId")}
+            ids |= {c["id"] for c in project.get("clips", []) if c.get("linkId") and c.get("linkId") in links}
+            project = {**project, "clips": [c for c in project.get("clips", []) if c.get("id") in ids],
+                       "transitions": [t for t in project.get("transitions", []) if t.get("a") in ids and t.get("b") in ids]}
+        tl = Timeline(project, self.registry)
         if opts.get("width") and opts.get("height"):
             tl.width, tl.height = even(opts["width"]), even(opts["height"])
         if opts.get("fps"):
@@ -878,7 +887,10 @@ class ExportJob:
         if codec.get("quality"):
             args += codec["quality"](quality)
         if audio_path:
-            args += codec["audio"]
+            audio = list(codec["audio"])
+            if opts.get("audioBitrate") and "-b:a" in audio:
+                audio[audio.index("-b:a") + 1] = str(opts["audioBitrate"])
+            args += audio
         args += ["-t", f"{frames / tl.fps:.6f}"]
         if codec["ext"] != ".mov":
             args += ["-movflags", "+faststart"]

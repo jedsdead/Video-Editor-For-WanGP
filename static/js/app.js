@@ -19,6 +19,7 @@ import { TransitionsPanel } from "./transitionspanel.js";
 import { EffectsPanel } from "./effectspanel.js";
 import { initCollapsible } from "./collapse.js";
 import { openExportDialog } from "./exportdialog.js";
+import { CompressPage, sendToCompress } from "./compresspage.js";
 import { openRenderDialog, showFinals, ensureGenSettings } from "./finalrender.js";
 import { CURVES, FADE_CURVES } from "./keys.js";
 import { TransformOverlay } from "./transform.js";
@@ -438,6 +439,7 @@ function menuItems(name) {
     { label: "Project settings", action: () => { M.clearSelection(); state.selectedMedia = null; app.docks.show("inspector"); bus.emit("selection"); } },
     { label: "Render final…", action: () => openRenderDialog(app) },
     { label: "Export…", kbd: K("Ctrl+E"), action: () => openExportDialog(app) },
+    { label: "Compress the timeline…", title: "Send the timeline (or its in to out part) to the Compress page", action: () => sendToCompress(app, "timeline") },
     "-",
     { label: "Export timeline for Premiere / Resolve (XML)…", action: () => exportInterchange("xml") },
     { label: "Export EDL (main track)…", action: () => exportInterchange("edl") },
@@ -677,6 +679,12 @@ function contextMenu(x, y, hit) {
       M.isGenerator(clip) ? null : { label: "Show in media bin", action: () => { state.selectedMedia = clip.mediaId; app.docks.show("media"); bus.emit("media"); } },
       { label: "Properties", action: () => app.docks.show("inspector") },
       "-",
+      "-",
+      { label: state.selection.size > 1 ? "Export selected clips…" : "Export this clip…", title: "Export it on its own (with its sound, effects and grade)",
+        action: () => openExportDialog(app, { clips: state.selection.has(clip.id) ? [...state.selection] : [clip.id] }) },
+      { label: state.selection.size > 1 ? "Compress selected clips" : "Compress this clip", title: "Send it to the Compress page, to make a small file of it (to a target size)",
+        action: () => sendToCompress(app, state.selection.has(clip.id) ? [...state.selection] : [clip.id]) },
+      "-",
       ...laneItems(clip, hit.row),
     ].filter(Boolean));
   } else if (hit.area === "transition") {
@@ -763,7 +771,8 @@ function onKey(e) {
   if (ctrl && key.toLowerCase() === "e") { handled(); openExportDialog(app); return; }
   if (ctrl && key.toLowerCase() === "i") { handled(); app.bin.fileInput.click(); return; }
   if (ctrl) return;
-  if (e.shiftKey && !e.altKey && ["Digit4", "Digit6", "Digit7"].includes(e.code)) { handled(); app.setPage({ Digit4: "edit", Digit6: "colour", Digit7: "audio" }[e.code]); return; }
+  if (e.shiftKey && !e.altKey && ["Digit4", "Digit6", "Digit7", "Digit8"].includes(e.code)) { handled(); app.setPage({ Digit4: "edit", Digit6: "colour", Digit7: "audio", Digit8: "compress" }[e.code]); return; }
+  if (document.body.dataset.page === "compress") return;   // the timeline's keys don't reach past the Compress page
   if (e.altKey && key.toLowerCase() === "x") { handled(); clearInOut(); return; }
   switch (key) {
     case " ": handled(); pb.toggle(); break;
@@ -855,6 +864,8 @@ async function main() {
   droppers(document.body);
   app.spectrum = new SpectrumPanel(app);
   app.captions = new CaptionsPanel(app);
+  app.compress = new CompressPage(app);
+  $("workspace").after(app.compress.node);
   app.docks = new Docks([
     { id: "media", title: "Media", node: app.bin.node, dock: "left" },
     { id: "transitions", title: "Transitions", node: app.transitions.node, dock: "left" },
@@ -870,9 +881,10 @@ async function main() {
   ]);
   // pages: Edit / Colour / Audio, each with its own panel layout (Resolve style); the project, viewer and playback stay
   app.setPage = (page) => {
-    if (!["edit", "colour", "audio"].includes(page)) page = "edit";
+    if (!["edit", "colour", "audio", "compress"].includes(page)) page = "edit";
     document.body.dataset.page = page;
-    app.docks.setPage(page);
+    if (page === "compress") app.playback.pause();       // its own page: the editor's panels keep their layout
+    else app.docks.setPage(page);
     document.querySelectorAll(".page-btn").forEach(b => b.classList.toggle("active", b.dataset.page === page));
     try { localStorage.setItem("ve_page", page); } catch (_) { /* storage blocked */ }
     bus.emit("page", page);
