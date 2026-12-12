@@ -210,6 +210,9 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
 | ![Effects](docs/screenshots/effects.png) | ![Generate dialog](docs/screenshots/generate.png) |
 | **Effects:** generators, video effects and colour looks | **Generate on the timeline:** extend, prepend, bridge and fill with H3 |
 
+![Compress page](docs/screenshots/compress.png)
+**Compress page:** a queue of videos, sound and pictures (or the timeline and its clips), a preview of the original and the compressed file, and settings for each kind
+
 The clips in these pictures are abstract test patterns made for the screenshots.
 
 ## Installation
