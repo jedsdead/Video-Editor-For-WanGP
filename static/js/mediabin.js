@@ -266,7 +266,7 @@ export class MediaBin {
     }, title: `Locate “${item.name}” (it was in ${dir || "an unknown folder"})` });
   }
 
-  async browse(startPath = null, { pick = null, title = null } = {}) {
+  async browse(startPath = null, { pick = null, title = null, onImport = null, importLabel = null, pickFolder = null } = {}) {
     const status = this.app.status || {};
     const selected = new Set();
     const pathInput = el("input", { type: "text" });
@@ -303,7 +303,8 @@ export class MediaBin {
     const doImport = async () => {
       if (!selected.size) return;
       if (pick) { if (await pick([...selected][0])) m.close(); return; }
-      this.importPaths([...selected]); m.close();
+      if (onImport) onImport([...selected]); else this.importPaths([...selected]);
+      m.close();
     };
     const roots = el("div.browser-roots", {}, (status.roots || []).map(r => el("button.small", { onclick: () => load(r.path), title: r.path }, r.label)));
     const body = el("div", {}, roots,
@@ -311,9 +312,10 @@ export class MediaBin {
       list,
       el("div.dim", { style: { marginTop: "6px", fontSize: "12px" } }, "Newest files first. Files are used where they are; nothing is copied."));
     pathInput.addEventListener("keydown", (e) => { if (e.key === "Enter") load(pathInput.value); });
-    const m = modal({ title: title || "Browse media on the WanGP machine", body, buttons: pick ? ["spacer", { label: "Cancel" }, { label: "Use this file", primary: true, action: () => { doImport(); return false; } }] : [
+    const m = modal({ title: title || "Browse media on the WanGP machine", body, buttons: pickFolder ? ["spacer", { label: "Cancel" },
+      { label: importLabel || "Use this folder", primary: true, action: () => { Promise.resolve(pickFolder(current?.path || pathInput.value)).then(ok => { if (ok) m.close(); }); return false; } }] : pick ? ["spacer", { label: "Cancel" }, { label: "Use this file", primary: true, action: () => { doImport(); return false; } }] : [
       { custom: true, label: "Select all files", close: false, action: () => { for (const f of current?.files || []) selected.add(f.path); load(current.path); count.textContent = `${selected.size} selected`; return false; } },
-      "spacer", { label: "Cancel" }, { label: "Import selected", primary: true, action: () => { doImport(); return false; } }] });
+      "spacer", { label: "Cancel" }, { label: importLabel || "Import selected", primary: true, action: () => { doImport(); return false; } }] });
     m.footer.insertBefore(count, m.footer.children[1]);
     load(startPath || localStorage.getItem("ve_browse_path") || (status.roots && status.roots[0]?.path) || "");
   }

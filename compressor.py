@@ -817,6 +817,238 @@ def format_size(num_bytes, unit="MB"):
     return f"{num_bytes / 1000:.0f} KB"
 
 
+# --------------------------------------------------------------------------- audio and images (the Compress page)
+
+AUDIO_FORMATS = {
+    # key: (label, extension, encoder args (bitrate filled in), lossless, (min kbps, max kbps))
+    "mp3": ("MP3 (plays everywhere)", ".mp3", ["-c:a", "libmp3lame"], False, (32, 320)),
+    "aac": ("AAC (M4A)", ".m4a", ["-c:a", "aac"], False, (32, 512)),
+    "opus": ("Opus (smallest for its quality)", ".opus", ["-c:a", "libopus", "-vbr", "on"], False, (12, 510)),
+    "flac": ("FLAC (lossless)", ".flac", ["-c:a", "flac", "-compression_level", "8"], True, (0, 0)),
+}
+
+
+@dataclass
+class AudioSettings:
+    format: str = "mp3"
+    mode: str = "target"              # "target" (file size) or "bitrate"
+    target_size: float = 5.0
+    target_unit: str = "MB"
+    bitrate_kbps: float = 192.0
+    channels: int = 0                 # 0 = as it is, 1 = mono, 2 = stereo
+    sample_rate: int = 0              # 0 = as it is
+    keep_metadata: bool = True
+
+
+def probe_audio(path):
+    """(duration, channels, sample rate, codec, size) of a file's sound (a video's too)."""
+    result = _run([ffprobe_path(), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-select_streams", "a:0", path])
+    data = json.loads(result.stdout or "{}")
+    streams = data.get("streams") or []
+    if result.returncode != 0 or not streams:
+        raise ValueError("no sound found in that file")
+    a, fmt = streams[0], data.get("format") or {}
+    duration = float(fmt.get("duration") or a.get("duration") or 0)
+    if duration <= 0:
+        raise ValueError("could not determine the length of the sound")
+    return {"duration": duration, "channels": int(a.get("channels") or 2), "sample_rate": int(a.get("sample_rate") or 48000),
+            "codec": a.get("codec_name", "?"), "size": int(fmt.get("size") or os.path.getsize(path)),
+            "kbps": float(a.get("bit_rate") or fmt.get("bit_rate") or 0) / 1000}
+
+
+def audio_plan(info, settings):
+    label, ext, args, lossless, (lo, hi) = AUDIO_FORMATS.get(settings.format, AUDIO_FORMATS["mp3"])
+    out = {"format": settings.format, "ext": ext, "kbps": 0.0, "estimate": 0, "error": "", "notes": []}
+    if lossless:
+        out["notes"].append("lossless: the size depends on the sound (about half of WAV)")
+        return out
+    if settings.mode == "target":
+        budget = float(settings.target_size) * UNITS.get(settings.target_unit, MB)
+        kbps = (budget * TARGET_SAFETY - 16 * 1024) * 8 / info["duration"] / 1000 / (1 + MUX_OVERHEAD_RATIO)
+        if kbps < lo:
+            out["error"] = f"{format_size(budget, settings.target_unit)} is too small for {info['duration']:.1f} s of sound in {label.split(' (')[0]} (it needs at least {lo} kbps)"
+            return out
+        if kbps > hi:
+            out["notes"].append(f"{label.split(' (')[0]} tops out at {hi} kbps: the file will be smaller than the target")
+            kbps = hi
+        lossy = info.get("codec") not in ("pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "flac", "alac", "wavpack")
+        if lossy and info.get("kbps") and kbps > info["kbps"] * 1.02:
+            # more bits than the original has only makes a bigger file that sounds the same
+            kbps = max(lo, info["kbps"])
+            out["notes"].append(f"the original is only {info['kbps']:.0f} kbps: aiming for that rather than the whole target")
+        out["kbps"], out["estimate"] = kbps, int(min(budget, kbps * 1000 / 8 * info["duration"] * (1 + MUX_OVERHEAD_RATIO) + 16 * 1024))
+    else:
+        kbps = max(lo, min(hi, float(settings.bitrate_kbps)))
+        out["kbps"], out["estimate"] = kbps, int(kbps * 1000 / 8 * info["duration"] * (1 + MUX_OVERHEAD_RATIO) + 16 * 1024)
+    if info.get("kbps") and out["kbps"] > info["kbps"] * 1.1 and info["codec"] not in ("pcm_s16le", "pcm_s24le", "pcm_f32le", "flac", "alac"):
+        out["notes"].append("more than the original's bitrate: it won't sound better than the source")
+    return out
+
+
+def encode_audio(path, settings, out_path, progress=None, cancel=None):
+    info = probe_audio(path)
+    plan_result = audio_plan(info, settings)
+    if plan_result["error"]:
+        raise ValueError(plan_result["error"])
+    _, ext, codec_args, lossless, _ = AUDIO_FORMATS[settings.format]
+    base = [ffmpeg_path(), "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats", "-v", "error", "-i", path, "-map", "0:a:0", "-vn"]
+    extra = []
+    if settings.channels:
+        extra += ["-ac", str(settings.channels)]
+    if settings.sample_rate:
+        extra += ["-ar", str(settings.sample_rate)]
+    elif settings.format == "opus":
+        extra += ["-ar", "48000"]
+    meta = ["-map_metadata", "0" if settings.keep_metadata else "-1"]
+    target = float(settings.target_size) * UNITS.get(settings.target_unit, MB) if settings.mode == "target" and not lossless else None
+    kbps = plan_result["kbps"]
+    with tempfile.TemporaryDirectory(prefix="wgp_vc_") as workdir:
+        for attempt in range(1, 4):
+            rate = [] if lossless else ["-b:a", f"{int(round(kbps))}k"]
+            candidate = os.path.join(workdir, f"attempt{ext}")
+            _run_with_progress(base + codec_args + rate + extra + meta + [candidate], info["duration"], workdir, progress,
+                               "Encoding" if attempt == 1 else f"Attempt {attempt}", cancel)
+            size = os.path.getsize(candidate)
+            if target is None or size <= target:
+                shutil.move(candidate, out_path)
+                note = f"{format_size(size, settings.target_unit)}" + (f" of {format_size(target, settings.target_unit)} target ({size / target:.1%})" if target else "")
+                return EncodeResult(out_path, size, [(kbps, size)], note + ("" if lossless else f", {kbps:.0f} kbps") + ".")
+            kbps = max(AUDIO_FORMATS[settings.format][4][0], kbps * target * 0.98 / size)
+        raise RuntimeError(f"could not get under {format_size(target, settings.target_unit)}: try a lower bitrate format or mono")
+
+
+IMAGE_FORMATS = {
+    # key: (label, extension, PIL format, quality range (lo, hi, default) or None, keeps transparency)
+    "jpeg": ("JPEG (plays everywhere)", ".jpg", "JPEG", (10, 95, 85), False),
+    "webp": ("WebP (smaller, keeps transparency)", ".webp", "WEBP", (10, 100, 82), True),
+    "avif": ("AVIF (smallest)", ".avif", "AVIF", (10, 100, 65), True),
+    "png": ("PNG (lossless)", ".png", "PNG", None, True),
+}
+
+
+def image_formats():
+    try:
+        from PIL import features
+        avif = bool(features.check("avif"))
+    except Exception:                                              # noqa: BLE001
+        avif = False
+    return {k: v for k, v in IMAGE_FORMATS.items() if k != "avif" or avif}
+
+
+@dataclass
+class ImageSettings:
+    format: str = "jpeg"
+    mode: str = "target"              # "target" (file size) or "quality"
+    target_size: float = 1.0
+    target_unit: str = "MB"
+    quality: int = 85
+    max_side: int = 0                 # 0 = as it is; otherwise the long side in pixels (never enlarged)
+    colours: int = 0                  # PNG: 0 = all, else a palette of that many colours
+    keep_metadata: bool = True
+
+
+def _image_save(img, fmt, quality, settings, metadata, out):
+    from PIL import PngImagePlugin
+    label, ext, pil_format, qrange, alpha = IMAGE_FORMATS[fmt]
+    kwargs = {}
+    if pil_format == "JPEG":
+        kwargs.update(quality=int(quality), optimize=True, progressive=True, subsampling="4:2:0" if quality < 90 else "4:4:4")
+    elif pil_format == "WEBP":
+        kwargs.update(quality=int(quality), method=6)
+    elif pil_format == "AVIF":
+        kwargs.update(quality=int(quality), speed=6)
+    elif pil_format == "PNG":
+        kwargs.update(optimize=True)
+    if settings.keep_metadata:
+        if metadata.get("exif") and pil_format in ("JPEG", "WEBP", "AVIF"):
+            kwargs["exif"] = metadata["exif"]
+        if pil_format == "PNG" and metadata.get("text"):
+            info = PngImagePlugin.PngInfo()
+            for k, v in metadata["text"].items():
+                info.add_text(str(k), str(v))
+            kwargs["pnginfo"] = info
+        if pil_format in ("JPEG", "WEBP") and metadata.get("comment"):
+            kwargs["comment"] = metadata["comment"]
+    img.save(out, pil_format, **kwargs)
+    return os.path.getsize(out)
+
+
+def _image_prepared(path, settings):
+    from PIL import Image
+    img = Image.open(path)
+    metadata = {"exif": img.info.get("exif"), "text": {k: v for k, v in (getattr(img, "text", None) or {}).items()}}
+    # WanGP keeps an image's settings in its PNG text: carried into JPEG / WebP as a comment
+    if metadata["text"] and len(metadata["text"]) == 1:
+        metadata["comment"] = str(next(iter(metadata["text"].values())))[:60000]
+    img.load()
+    if settings.max_side and max(img.size) > settings.max_side:
+        scale = settings.max_side / max(img.size)
+        img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
+    alpha = IMAGE_FORMATS[settings.format][4]
+    has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+    if has_alpha and alpha:
+        img = img.convert("RGBA")
+    else:
+        img = img.convert("RGB")
+    if settings.format == "png" and settings.colours:
+        img = img.quantize(colors=max(2, min(256, int(settings.colours))), method=Image.Quantize.FASTOCTREE if img.mode == "RGBA" else Image.Quantize.MEDIANCUT)
+    return img, metadata
+
+
+def image_info(path):
+    from PIL import Image
+    with Image.open(path) as img:
+        return {"width": img.width, "height": img.height, "mode": img.mode, "format": img.format or "", "size": os.path.getsize(path)}
+
+
+def encode_image(path, settings, out_path, progress=None, cancel=None):
+    fmt = settings.format if settings.format in image_formats() else "jpeg"
+    img, metadata = _image_prepared(path, settings)
+    qrange = IMAGE_FORMATS[fmt][3]
+    with tempfile.TemporaryDirectory(prefix="wgp_vc_") as workdir:
+        candidate = os.path.join(workdir, "attempt" + IMAGE_FORMATS[fmt][1])
+        if settings.mode != "target" or qrange is None:
+            q = settings.quality if qrange else 0
+            size = _image_save(img, fmt, q, settings, metadata, candidate)
+            target = float(settings.target_size) * UNITS.get(settings.target_unit, MB) if settings.mode == "target" else None
+            if target and size > target:
+                raise RuntimeError(f"PNG is {format_size(size, settings.target_unit)}, over the target: use fewer colours, a smaller size or another format")
+            shutil.move(candidate, out_path)
+            return EncodeResult(out_path, size, [(q, size)], f"{format_size(size, settings.target_unit)}" + (f", quality {q}" if qrange else "") + ".")
+        target = float(settings.target_size) * UNITS.get(settings.target_unit, MB)
+        lo, hi = qrange[0], qrange[1]
+        best = None
+        steps = 0
+        while lo <= hi:                                            # the highest quality that fits
+            if cancel is not None and cancel.is_set():
+                raise EncodeCancelled()
+            mid = (lo + hi) // 2
+            size = _image_save(img, fmt, mid, settings, metadata, candidate)
+            steps += 1
+            if progress:
+                progress("Finding the quality", min(0.95, steps / 7))
+            if size <= target:
+                best = (mid, size)
+                shutil.copyfile(candidate, out_path + ".part")
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if best is None:
+            raise RuntimeError(f"even at quality {qrange[0]} it's over {format_size(target, settings.target_unit)}: choose a smaller size (long side) or another format")
+        os.replace(out_path + ".part", out_path)
+        return EncodeResult(out_path, best[1], [best], f"{format_size(best[1], settings.target_unit)} of {format_size(target, settings.target_unit)} target ({best[1] / target:.1%}), quality {best[0]}.")
+
+
+def file_kind(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".avif"):
+        return "image"
+    if ext in (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma"):
+        return "audio"
+    return "video"
+
+
+
 # --------------------------------------------------------------------------- the Compress page's queue
 
 def codec_public(codec):
@@ -844,6 +1076,35 @@ def settings_from(values):
                           bitrate_kbps=max(MIN_VIDEO_KBPS, float(values.get("bitrate_kbps") or 4000)), quality=quality, preset=preset,
                           resolution=int(values.get("resolution") or 0), fps=float(values.get("fps") or 0), audio=audio,
                           keep_metadata=bool(values.get("keep_metadata", True)))
+
+
+def audio_settings_from(values):
+    v = dict(values or {})
+    fmt = v.get("format") if v.get("format") in AUDIO_FORMATS else "mp3"
+    return AudioSettings(format=fmt, mode="bitrate" if v.get("mode") == "bitrate" else "target",
+                         target_size=max(0.01, float(v.get("target_size") or 5)), target_unit=v.get("target_unit") if v.get("target_unit") in UNITS else "MB",
+                         bitrate_kbps=float(v.get("bitrate_kbps") or 192), channels=int(v.get("channels") or 0) if int(v.get("channels") or 0) in (0, 1, 2) else 0,
+                         sample_rate=int(v.get("sample_rate") or 0), keep_metadata=bool(v.get("keep_metadata", True)))
+
+
+def image_settings_from(values):
+    v = dict(values or {})
+    formats = image_formats()
+    fmt = v.get("format") if v.get("format") in formats else "jpeg"
+    qrange = IMAGE_FORMATS[fmt][3]
+    try:
+        q = int(v.get("quality"))
+    except (TypeError, ValueError):
+        q = qrange[2] if qrange else 0
+    if qrange:
+        q = max(qrange[0], min(qrange[1], q))
+    return ImageSettings(format=fmt, mode="quality" if v.get("mode") == "quality" else "target",
+                         target_size=max(0.001, float(v.get("target_size") or 1)), target_unit=v.get("target_unit") if v.get("target_unit") in UNITS else "MB",
+                         quality=q, max_side=int(v.get("max_side") or 0), colours=int(v.get("colours") or 0), keep_metadata=bool(v.get("keep_metadata", True)))
+
+
+def settings_for(media, values):
+    return {"video": settings_from, "audio": audio_settings_from, "image": image_settings_from}[media](values)
 
 
 def plan_public(source, settings):
@@ -880,11 +1141,13 @@ class CompressService:
 
     def status(self):
         return {"ready": self.codecs_ready, "codecs": [codec_public(c) for c in (self.codecs or [])], "folder": self.folder,
-                "modes": MODE_LABELS, "folderSize": folder_size(self.folder)}
+                "modes": MODE_LABELS, "folderSize": folder_size(self.folder),
+                "audioFormats": [{"key": k, "label": v[0], "lossless": v[3], "range": list(v[4])} for k, v in AUDIO_FORMATS.items()],
+                "imageFormats": [{"key": k, "label": v[0], "quality": list(v[3]) if v[3] else None} for k, v in image_formats().items()]}
 
     # ---- items
     def public(self, item):
-        keys = ("id", "name", "kind", "status", "progress", "label", "message", "error", "info", "output", "size", "created", "settings", "result")
+        keys = ("id", "name", "kind", "media", "status", "progress", "label", "message", "error", "info", "output", "size", "created", "settings", "result")
         return {k: item.get(k) for k in keys}
 
     def list(self):
@@ -898,28 +1161,37 @@ class CompressService:
             path = os.path.abspath(str(source.get("path") or "").strip().strip('"'))
             if not os.path.isfile(path):
                 raise ValueError(f"No such file: {path}")
-            info = probe(path)
+            media = file_kind(path)
             name = source.get("name") or os.path.basename(path)
-            meta = {"duration": info.duration, "width": info.width, "height": info.height, "fps": info.fps, "size": info.size_bytes,
-                    "codec": info.video_codec, "audio": info.has_audio, "summary": info.summary()}
+            if media == "image":
+                im = image_info(path)
+                meta = {**im, "summary": f"{im['width']}x{im['height']} {im['format']}, {format_size(im['size'])}"}
+            elif media == "audio":
+                au = probe_audio(path)
+                meta = {**au, "summary": f"{au['duration']:.2f} s, {au['codec']}, {au['channels']} ch, {au['sample_rate']} Hz, "
+                                         f"{format_size(au['size'])}" + (f", {au['kbps']:.0f} kbps" if au["kbps"] else "")}
+            else:
+                info = probe(path)
+                meta = {"duration": info.duration, "width": info.width, "height": info.height, "fps": info.fps, "size": info.size_bytes,
+                        "codec": info.video_codec, "audio": info.has_audio, "summary": info.summary()}
         elif kind in ("timeline", "clip"):
             project = source.get("project") or {}
             s = project.get("settings") or {}
             start, end = float(source.get("start") or 0), float(source.get("end") or 0)
             if end - start <= 0:
                 raise ValueError("Nothing to compress: that part of the timeline is empty")
-            path, name = None, source.get("name") or project.get("name") or "timeline"
+            path, name, media = None, source.get("name") or project.get("name") or "timeline", "video"
             meta = {"duration": end - start, "width": int(s.get("width") or 1920), "height": int(s.get("height") or 1080),
                     "fps": float(s.get("fps") or 24), "size": 0, "codec": "rendered first", "audio": True,
                     "summary": f"{'Clip' if kind == 'clip' else 'Timeline'}: {end - start:.2f} s at {s.get('width')}x{s.get('height')}, rendered then compressed"}
         else:
             raise ValueError("Unknown source")
         start = bool(source.pop("autostart", False)) if isinstance(source, dict) else False
-        item = {"id": uuid.uuid4().hex[:10], "name": name, "kind": kind, "path": path, "source": source if kind != "file" else None,
+        item = {"id": uuid.uuid4().hex[:10], "name": name, "kind": kind, "media": media, "path": path, "source": source if kind != "file" else None,
                 "status": "queued" if start else "ready", "progress": 0.0, "label": "Waiting" if start else "Ready", "message": "", "error": None, "info": meta,
                 "output": None, "size": None, "created": time.time(), "settings": dict(settings or {}), "result": None,
                 "cancel": threading.Event()}
-        settings_from(item["settings"])                          # (fails early on nonsense)
+        settings_for(media, item["settings"])                    # (fails early on nonsense)
         with self.lock:
             self.items[item["id"]] = item
             self.order.append(item["id"])
@@ -932,7 +1204,7 @@ class CompressService:
             if item is None or item["status"] not in ("ready", "queued", "error", "cancelled", "done"):
                 raise ValueError("That item is busy")
             item["settings"] = dict(settings or {})
-            settings_from(item["settings"])
+            settings_for(item["media"], item["settings"])
             item.update(status="queued", progress=0.0, label="Waiting", error=None, message="")
         self.wake.set()
         return self.public(item)
@@ -969,7 +1241,29 @@ class CompressService:
         item = self.items.get(item_id)
         if item is None:
             raise ValueError("Unknown item")
-        return plan_public(self.source_info(item), settings_from(settings))
+        if item["media"] == "audio":
+            r = audio_plan(item["info"], audio_settings_from(settings))
+            return {"kind": "audio", "kbps": round(r["kbps"], 1), "estimate": r["estimate"], "error": r["error"], "notes": r["notes"]}
+        if item["media"] == "image":
+            # images are quick: compress it for real (in a temporary file) and report what comes out
+            st = image_settings_from(settings)
+            with tempfile.TemporaryDirectory(prefix="wgp_vc_") as tmp:
+                out = os.path.join(tmp, "estimate" + IMAGE_FORMATS[st.format][1])
+                try:
+                    r = encode_image(item["path"], st, out)
+                except Exception as error:                         # noqa: BLE001
+                    return {"kind": "image", "error": str(error)}
+                from PIL import Image
+                with Image.open(out) as im:
+                    w, h = im.size
+            return {"kind": "image", "estimate": r.size_bytes, "quality": r.attempts[-1][0], "width": w, "height": h, "error": "", "notes": []}
+        source = self.source_info(item)
+        st, was_capped = capped(settings_from(settings), source) if item["path"] else (settings_from(settings), False)
+        r = {"kind": "video", **plan_public(source, st)}
+        if was_capped:
+            r["notes"] = [n for n in r["notes"] if "larger than the original" not in n] + [
+                f"the original is only {format_size(source.size_bytes)}: aiming for that size rather than the whole target"]
+        return r
 
     # ---- work
     def _worker(self):
@@ -987,6 +1281,8 @@ class CompressService:
         item["cancel"].clear()
         item.update(status="running", progress=0.0, error=None, message="")
         rendered = None
+        if item.get("media") in ("audio", "image"):
+            return self._process_other(item)
         try:
             settings = settings_from(item["settings"])
             path = item["path"]
@@ -997,6 +1293,8 @@ class CompressService:
             out = unique_output_path(self.folder, SourceInfo(path=os.path.join(self.folder, _stem(item["name"]) + ".x"), size_bytes=0, duration=1,
                                                               width=0, height=0, fps=0, video_codec="", bitrate_kbps=0),
                                      settings, plan(source, settings))
+            if not rendered:
+                settings, _ = capped(settings, source)
             span = (0.5, 1.0) if rendered else (0.0, 1.0)
 
             def progress(label, fraction):
@@ -1017,6 +1315,64 @@ class CompressService:
                     os.remove(rendered)
                 except OSError:
                     pass
+
+    def _process_other(self, item):
+        try:
+            media = item["media"]
+            st = settings_for(media, item["settings"])
+            ext = AUDIO_FORMATS[st.format][1] if media == "audio" else IMAGE_FORMATS[st.format][1]
+            tag = f"{st.target_size:g}{st.target_unit}" if st.mode == "target" else (f"{st.bitrate_kbps:g}k" if media == "audio" else f"q{st.quality}")
+            os.makedirs(self.folder, exist_ok=True)
+            base = os.path.join(self.folder, f"{_stem(item['name'])}_{st.format}_{tag}")
+            out, n = base + ext, 2
+            while os.path.exists(out):
+                out, n = f"{base}_{n}{ext}", n + 1
+
+            def progress(label, fraction):
+                item["label"], item["progress"] = label, fraction
+            result = (encode_audio if media == "audio" else encode_image)(item["path"], st, out, progress=progress, cancel=item["cancel"])
+            item.update(status="done", progress=1.0, label="Done", output=result.path, size=result.size_bytes, message=result.message, result={})
+        except EncodeCancelled:
+            item.update(status="cancelled", label="Cancelled")
+        except Exception as error:                                 # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            item.update(status="error", label="Failed", error=str(error))
+
+    # ---- previews: what the browser can play as it is, else a short H.264 copy (the files themselves are untouched)
+    _PLAYABLE = {(".mp4", "h264"), (".m4v", "h264"), (".mov", "h264"), (".webm", "vp9"), (".webm", "vp8"), (".webm", "av1"), (".mp4", "av1")}
+
+    def preview(self, item_id, which):
+        item = self.items.get(item_id)
+        if item is None:
+            raise ValueError("Unknown item")
+        path = item.get("output") if which == "result" else item.get("path")
+        if not path or not os.path.isfile(path):
+            raise ValueError("Nothing to preview yet" if which == "result" else "The timeline is rendered when it's compressed: preview the result")
+        if item.get("media") in ("audio", "image"):
+            return path, ""
+        try:
+            codec = probe(path).video_codec
+        except Exception:                                          # noqa: BLE001
+            codec = ""
+        if (os.path.splitext(path)[1].lower(), codec) in self._PLAYABLE:
+            return path, ""
+        folder = os.path.join(self.folder, "previews")
+        os.makedirs(folder, exist_ok=True)
+        st = os.stat(path)
+        tag = hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8")).hexdigest()[:12]
+        target = os.path.join(folder, f"{tag}.mp4")
+        if not os.path.exists(target):
+            part = target[:-4] + ".part.mp4"
+            args = [ffmpeg_path(), "-hide_banner", "-v", "error", "-nostdin", "-y", "-i", path, "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1",
+                    "-t", "120", "-vf", "scale='min(1280,iw)':-2:flags=bilinear", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ac", "2", "-movflags", "+faststart", part]
+            result = _run(args, timeout=900)
+            if result.returncode != 0 or not os.path.exists(part):
+                raise RuntimeError(f"No preview: {result.stderr.strip()[-200:]}")
+            os.replace(part, target)
+        name = {"hevc": "HEVC", "av1": "AV1", "vp9": "VP9", "h264": "H.264"}.get(codec, codec.upper() or "this format")
+        return target, f"Shown as an H.264 copy (the browser can't play {name}): its first 2 minutes, the file itself is unchanged"
 
     def _render(self, item):
         """Render the part of the timeline to a high-quality file (H.264 CRF 12, AAC 320k) to compress from."""
@@ -1048,6 +1404,15 @@ class CompressService:
         if not item or not item.get("output") or not os.path.isfile(item["output"]):
             raise ValueError("No compressed file for that item")
         return item["output"]
+
+
+def capped(settings, source):
+    """A target above a file's own size would make it bigger without looking any better: aim for its size instead
+    (when the picture isn't made smaller or the frame rate lower)."""
+    if settings.mode == "target" and source.size_bytes and not settings.resolution and not settings.fps \
+            and settings.target_bytes() > source.size_bytes:
+        return replace(settings, target_size=source.size_bytes * 0.999 / UNITS.get(settings.target_unit, MB)), True
+    return settings, False
 
 
 def _stem(name):

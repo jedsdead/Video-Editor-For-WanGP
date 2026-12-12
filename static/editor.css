@@ -568,7 +568,7 @@ body[data-page="compress"] #workspace { display: none; }
 body[data-page="compress"] #compressPage { display: flex; }
 #compressPage h2 { font-size: 16px; margin: 0; font-weight: 600; }
 #compressPage h3 { font-size: 13px; margin: 0 0 10px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
-.cp-queue { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.cp-queue { width: 520px; flex: none; display: flex; flex-direction: column; min-width: 0; border-right: 1px solid var(--border); }
 .cp-head { display: flex; align-items: center; gap: 16px; padding: 14px 18px 10px; flex-wrap: wrap; }
 .cp-add { display: flex; gap: 6px; flex-wrap: wrap; }
 .cp-scroll { flex: 1; overflow: auto; padding: 4px 18px 18px; }
@@ -606,3 +606,23 @@ body[data-page="compress"] #compressPage { display: flex; }
 .cp-hint.low { color: #e3b341; }
 .cp-tip { font-size: 11.5px; margin-top: 12px; }
 @media (max-width: 900px) { #compressPage { flex-direction: column; } .cp-side { width: auto; border-left: none; border-top: 1px solid var(--border); } }
+
+.cp-preview { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 14px 16px; gap: 8px; }
+.cp-preview-bar { display: flex; align-items: center; gap: 6px; min-height: 28px; }
+.cp-preview-bar .spacer { flex: 1; }
+.cp-preview-bar button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.cp-preview-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cp-preview-body { flex: 1; min-height: 0; background: #000; border-radius: 8px; display: flex; align-items: center; justify-content: center; overflow: hidden;
+  background-image: linear-gradient(45deg, #111 25%, transparent 25%), linear-gradient(-45deg, #111 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #111 75%), linear-gradient(-45deg, transparent 75%, #111 75%);
+  background-size: 20px 20px; background-position: 0 0, 0 10px, 10px -10px, -10px 0; }
+.cp-preview-body video, .cp-preview-body img { max-width: 100%; max-height: 100%; display: block; object-fit: contain; }
+.cp-preview-body audio { width: 80%; }
+.cp-preview-empty { padding: 24px; text-align: center; max-width: 420px; background: var(--bg); border-radius: 8px; }
+.cp-preview-note { font-size: 11.5px; min-height: 14px; }
+.cp-tabs { display: flex; gap: 4px; margin-bottom: 12px; }
+.cp-tabs button { flex: 1; }
+.cp-tabs button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.cp-kind.audio { background: #2b4a3a; color: #9be3b8; }
+.cp-kind.image { background: #4a3a2b; color: #e3c39b; }
+#compressPage.drop { outline: 2px dashed var(--accent); outline-offset: -6px; }
+@media (max-width: 1300px) { .cp-queue { width: 420px; } }

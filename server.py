@@ -889,6 +889,37 @@ def create_app(get_config, host=None):
     def compress_remove(item_id: str):
         return service.compress.remove(item_id)
 
+    @app.get("/api/compress/{item_id}/preview/{which}")
+    def compress_preview(item_id: str, which: str, info: int = 0):
+        path, note = _bad(lambda: service.compress.preview(item_id, which))
+        if info:
+            st = os.stat(path)
+            return {"url": f"api/compress/{item_id}/preview/{which}?v={int(st.st_mtime)}_{st.st_size}", "note": note}
+        return FileResponse(path)
+
+    @app.post("/api/compress/upload")
+    async def compress_upload(files: list[UploadFile] = File(...)):
+        folder = os.path.join(service.compress.folder, "uploads")
+        os.makedirs(folder, exist_ok=True)
+        added, errors = [], []
+        for upload_file in files:
+            name = _safe_name(os.path.basename(upload_file.filename or "upload"), "upload")
+            base, ext = os.path.splitext(name)
+            target, counter = os.path.join(folder, name), 1
+            while os.path.exists(target):
+                target, counter = os.path.join(folder, f"{base}_{counter}{ext}"), counter + 1
+            with open(target, "wb") as handle:
+                while True:
+                    chunk = await upload_file.read(8 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+            try:
+                added.append(service.compress.add({"kind": "file", "path": target, "name": name}, {}))
+            except ValueError as error:
+                errors.append({"path": name, "error": str(error)})
+        return {"items": added, "errors": errors}
+
     @app.get("/api/compress/{item_id}/file")
     def compress_file(item_id: str):
         path = _bad(lambda: service.compress.output_path(item_id))
