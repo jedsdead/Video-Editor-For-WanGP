@@ -395,7 +395,7 @@ _LEGACY = {
 
 
 GRADE_FIELDS = ("lift.x", "lift.y", "lift.master", "gamma.x", "gamma.y", "gamma.master", "gain.x", "gain.y", "gain.master",
-                "exposure", "contrast", "saturation", "temperature", "tint", "lutMix",
+                "exposure", "contrast", "saturation", "temperature", "tint", "lutMix", "dehaze", "clarity",
                 *[f"{z}.{f}" for z in ("master", "shadows", "mids", "highs") for f in ("x", "y", "bright", "sat")], "zoneLow", "zoneHigh")
 
 

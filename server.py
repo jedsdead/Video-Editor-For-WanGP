@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 
 from . import compressor as CP
+from . import enhance as EN
 from . import luts as L
 from . import media as M
 from . import render as R
@@ -61,6 +62,7 @@ class EditorService:
         self.lock = threading.Lock()
         self.regen = RG.RegenService(self.registry, self.data_root, host or RG.NoHost())
         self.compress = CP.CompressService(self.data_root, self.registry, self.temp_dir, R)
+        self.enhance = EN.EnhanceService(self.registry, self.data_root, self.regen.host)
 
 
 def create_app(get_config, host=None):
@@ -856,6 +858,39 @@ def create_app(get_config, host=None):
             return fn()
         except ValueError as error:
             raise HTTPException(400, str(error))
+
+    # ------------------------------------------------------------------ enhance (WanGP upsamplers on a clip)
+    @app.get("/api/enhance/methods")
+    def enhance_methods(refresh: int = 0):
+        return service.enhance.methods(bool(refresh))
+
+    @app.post("/api/enhance/preview")
+    def enhance_preview(payload: dict = Body(...)):
+        return _bad(lambda: service.enhance.preview(payload))
+
+    @app.post("/api/enhance/render")
+    def enhance_render(payload: dict = Body(...)):
+        return _bad(lambda: service.enhance.render(payload))
+
+    @app.get("/api/enhance/jobs")
+    def enhance_jobs():
+        return service.enhance.list()
+
+    @app.get("/api/enhance/jobs/{job_id}")
+    def enhance_job(job_id: str):
+        return _bad(lambda: service.enhance.get(job_id))
+
+    @app.post("/api/enhance/jobs/{job_id}/cancel")
+    def enhance_cancel(job_id: str):
+        return service.enhance.cancel(job_id)
+
+    @app.post("/api/enhance/jobs/{job_id}/dismiss")
+    def enhance_dismiss(job_id: str):
+        return _bad(lambda: service.enhance.dismiss(job_id))
+
+    @app.get("/api/enhance/jobs/{job_id}/file/{which}")
+    def enhance_file(job_id: str, which: str):
+        return FileResponse(_bad(lambda: service.enhance.file(job_id, which)), headers={"Cache-Control": "no-store"})
 
     @app.get("/api/compress/status")
     def compress_status():

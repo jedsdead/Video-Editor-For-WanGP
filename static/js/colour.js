@@ -12,7 +12,9 @@ import { lookTile } from "./effectspanel.js";
 const WHEELS = [["lift", "Lift", -0.5, 0.5], ["gamma", "Gamma", -0.8, 0.8], ["gain", "Gain", -0.8, 0.8]];
 const ZONE_LABELS = { master: "Master", shadows: "Shadows", mids: "Midtones", highs: "Highlights" };
 const SLIDERS = [["exposure", "Exposure", -3, 3, 0.01, 0], ["contrast", "Contrast", -1, 1, 0.01, 0], ["saturation", "Saturation", 0, 2, 0.01, 1],
-                 ["temperature", "Temperature", -1, 1, 0.01, 0], ["tint", "Tint", -1, 1, 0.01, 0]];
+                 ["temperature", "Temperature", -1, 1, 0.01, 0], ["tint", "Tint", -1, 1, 0.01, 0],
+                 ["dehaze", "Dehaze", -1, 1, 0.01, 0, "Cuts through haze and fog. Below zero adds haze. Double-click to reset."],
+                 ["clarity", "Clarity", -1, 1, 0.01, 0, "Midtone local contrast: crisper detail and texture. Below zero softens. Double-click to reset."]];
 
 export class ColourPanel {
   constructor(app) {
@@ -67,8 +69,8 @@ export class ColourPanel {
       el("option", { value: "lgg" }, "Lift / Gamma / Gain"), el("option", { value: "zones" }, "Shadows / Midtones / Highlights"));
 
     const sliderBox = el("div");
-    for (const [key, label, lo, hi, step, dflt] of SLIDERS) {
-      const input = el("input", { type: "range", min: lo, max: hi, step });
+    for (const [key, label, lo, hi, step, dflt, tip] of SLIDERS) {
+      const input = el("input", { type: "range", min: lo, max: hi, step, ...(tip ? { title: tip } : {}) });
       const val = el("span.val");
       input.addEventListener("input", () => this.apply(key, (g) => { g[key] = parseFloat(input.value); }));
       input.addEventListener("dblclick", () => { input.value = dflt; this.apply(key, (g) => { g[key] = dflt; }); });
@@ -292,8 +294,8 @@ export class ColourPanel {
     this.zoneHighVal.textContent = `${Math.round((g.zoneHigh ?? 0.67) * 100)}%`;
     for (const [key] of SLIDERS) {
       const s = this.sliders[key];
-      if (document.activeElement !== s.input) s.input.value = g[key];
-      s.val.textContent = Number(g[key]).toFixed(2);
+      if (document.activeElement !== s.input) s.input.value = g[key] ?? 0;
+      s.val.textContent = Number(g[key] ?? 0).toFixed(2);
     }
     this.bypass.checked = g.enabled === false;
     this.curves.sync();

@@ -69,7 +69,9 @@ class WanGPHost:
         except Exception:
             return model_type or ""
 
-    def submit(self, settings, callbacks, plugin_data=None):
+    def submit(self, settings, callbacks, plugin_data=None, edit=False, priority=False):
+        """edit: a post-processing edit of a file (Enhance), whose edit_ mode is kept. priority: the task goes to the front of
+        WanGP's queue, and its file is not added to WanGP's gallery (Enhance previews)."""
         service = self._find_service()
         if service is None:
             raise RuntimeError("WanGP's generation queue isn't reachable")
@@ -79,14 +81,42 @@ class WanGPHost:
         except Exception:
             pass
         from shared.api import WanGPSession
-        session = WanGPSession(webui_state=service._state, console_output=False, console_isatty=False, webui_append=True)
+        session = WanGPSession(webui_state=service._state, console_output=False, console_isatty=False, webui_append=not priority)
         session._gradio_webui_context = {"load_queue": service.load_inline_queue}
-        if str(settings.get("mode", "") or "").startswith("edit_"):
+        if not edit and str(settings.get("mode", "") or "").startswith("edit_"):
             # the Media Generator's settings still hold the mode of a post-processing / remux edit made there: WanGP
             # would take this generation for that edit (and fail on its missing source)
             settings = {**settings, "mode": ""}
         task = {"params": settings, "plugin_data": dict(plugin_data or {})}
         return session.submit_task(task, callbacks=callbacks)
+
+    def forget_output(self, path):
+        """Take a file WanGP has just made off its Images / Videos gallery (an Enhance preview); best effort."""
+        try:
+            import os
+            service = self._find_service()
+            module = sys.modules.get("wgp") or sys.modules.get("__main__")
+            if service is None or module is None or not hasattr(module, "lock"):
+                return
+            gen = service._state.get("gen") or {}
+            target = os.path.normcase(os.path.abspath(path))
+            with module.lock:
+                files, settings = gen.get("file_list"), gen.get("file_settings_list")
+                if not isinstance(files, list):
+                    return
+                for i in range(len(files) - 1, -1, -1):
+                    if os.path.normcase(os.path.abspath(str(files[i]))) == target:
+                        files.pop(i)
+                        if isinstance(settings, list) and i < len(settings):
+                            settings.pop(i)
+                        selected = gen.get("selected")
+                        if isinstance(selected, int) and selected >= len(files):
+                            gen["selected"] = len(files) - 1
+            changed = getattr(service, "host_changed", None)
+            if callable(changed):
+                changed()
+        except Exception:
+            pass
 
     def h3_status(self):
         try:

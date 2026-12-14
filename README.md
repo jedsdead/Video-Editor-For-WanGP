@@ -2,7 +2,7 @@
 
 A multi-track video editor that runs as a plugin inside [WanGP](https://github.com/deepbeepmeep/Wan2GP), in its own tab. Cut your generations together, grade them, mix the audio and export, without leaving WanGP.
 
-**Version 4.0** · by jedsdeadbaby · MIT licence
+**Version 4.1** · by jedsdeadbaby · MIT licence
 
 ![The Edit page: media bin, viewer, inspector and a multi-track timeline](docs/screenshots/edit.png)
 
@@ -71,6 +71,7 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
 - **Masks:** a rectangle or ellipse on any video clip, with centre, width, height, feather and invert. It's set on the clip's own picture, so it moves and scales with the clip (and mirrors with a flip). Applied before the clip's effects.
 - **Picture in picture:** one-click corners (or the centre) at 25%, 33% or 50%, in the Inspector beside Fit.
 - **Stabilise** (right-click a video clip): makes a stabilised copy of the clip's file in the background (ffmpeg's two-pass vidstab, or deshake when vidstab isn't there), Light, Medium or Strong, zoomed to hide the moving edges or not, and puts it in the clip, keeping its timing, grade, effects and WanGP lineage. Undo puts the original back. Copies go in `video_editor/stabilised`.
+- **Enhance** (right-click a video or picture clip → **Enhance…**): upscale a clip or apply **DLSS 5 Neural Rendering** with any of WanGP's own spatial upscalers (SeedVR2, FlashVSR, Lanczos...) and temporal upsamplers (RIFE...). The window shows a large preview of the frame at the playhead with a **wipe** between the original and the enhanced picture (or either on its own); scrub or step to any frame. Pick the method, its scale and its settings (read from WanGP, so new upscalers show up by themselves), and each change previews again after a moment, or press **Preview**. Preview just the frame, or 1 or 2 seconds around the playhead (DLSS Neural Rendering and temporal upsamplers use the motion between frames; those previews loop). **Render clip** processes the part of the clip in use, plus half a second each side, in WanGP's queue and adds the result to the clip as a **take** (named after the method, such as "DLSS 5 Neural Rendering ×2"), so you can switch back to the original in the clip's Takes menu. An upscaled take keeps the clip's place and size in the frame; a temporal one keeps its length. Previews jump to the front of WanGP's queue and stay out of its gallery.
 
 **Captions** (Captions panel, or Edit → Captions)
 - Each caption is a title on a **Captions** track at the top of the timeline, so it shows in the viewer, burns into the export and moves and trims like any clip. Type them in the panel; click a time to go to one.
@@ -104,6 +105,7 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
   - **Shadows / Midtones / Highlights** (Final Cut style): a Master wheel plus one per tonal range, each with its own colour, brightness and saturation, and adjustable range boundaries.
   Each clip keeps the values of both styles, and only the selected style is applied, so switching loses nothing.
 - Exposure, contrast, saturation, temperature and tint.
+- **Dehaze** cuts through haze and fog (below zero adds haze); **Clarity** adds midtone local contrast for crisper detail and texture (below zero softens). Both keyframe with the grade and render the same on export.
 - **Curves:** custom curves (master, red, green and blue) and **Hue vs Hue**, **Hue vs Sat**, **Hue vs Lum**, **Lum vs Sat** and **Sat vs Sat**. Click to add a point, drag it, double-click or right-click to remove it; the hue curves have quick R / Y / G / C / B / M points. Curves come after the wheels and sliders and before the LUT, and render the same on export.
 - **Colour picker (⌖):** pick a colour in the viewer. On the curves it adds a point at the picked colour (its hue, saturation, luminance or channel value, as the curves see it: after the wheels, before the curves) with a point either side, **Range** apart, so only that range moves. Every colour field (titles, solids, borders, dips) has one too.
 - **White balance:** **Auto** evens out the frame's average colour at the playhead (ignoring clipped and near-black pixels); **Pick neutral** makes something grey or white in the picture truly neutral. Per-channel gains before the rest of the grade, with On and Reset.
@@ -269,6 +271,7 @@ Everything is stored in `<WanGP output folder>/video_editor/`:
 | `projects/` | Saved projects (JSON) |
 | `exports/` | Finished exports |
 | `compressed/` | Files made on the Compress page |
+| `enhance/` | Enhance previews and the clip parts sent to WanGP (enhanced takes are saved in WanGP's outputs) |
 | `media/` | Files you uploaded with *Import files* |
 | `luts/` | Imported `.cube` LUTs |
 | `cache/` | Preview proxies (including reversed ones), thumbnails and waveforms; safe to delete |

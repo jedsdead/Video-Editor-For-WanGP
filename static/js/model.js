@@ -12,14 +12,14 @@ export const DEFAULT_STILL = 5;
 
 export function defaultGrade() {
   return { enabled: true, lift: { x: 0, y: 0, master: 0 }, gamma: { x: 0, y: 0, master: 0 }, gain: { x: 0, y: 0, master: 0 },
-           exposure: 0, contrast: 0, saturation: 1, temperature: 0, tint: 0, lut: null, lutMix: 1,
+           exposure: 0, contrast: 0, saturation: 1, temperature: 0, tint: 0, dehaze: 0, clarity: 0, lut: null, lutMix: 1,
            // Final Cut style tonal wheels (used when style is "zones")
            style: "lgg", master: zone(), shadows: zone(), mids: zone(), highs: zone(), zoneLow: 0.33, zoneHigh: 0.67 };
 }
 function zone() { return { x: 0, y: 0, bright: 0, sat: 1 }; }
 // Numeric grade fields that can be keyframed; each is stored as its own key lane "grade:<field>".
 export const GRADE_FIELDS = ["lift.x", "lift.y", "lift.master", "gamma.x", "gamma.y", "gamma.master", "gain.x", "gain.y", "gain.master",
-                             "exposure", "contrast", "saturation", "temperature", "tint", "lutMix",
+                             "exposure", "contrast", "saturation", "temperature", "tint", "lutMix", "dehaze", "clarity",
                              ...["master", "shadows", "mids", "highs"].flatMap(z => [`${z}.x`, `${z}.y`, `${z}.bright`, `${z}.sat`]), "zoneLow", "zoneHigh"];
 
 export function defaultFx() {

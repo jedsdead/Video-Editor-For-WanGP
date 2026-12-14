@@ -2046,8 +2046,11 @@ class NoHost:
     def model_name(self, model_type):
         return model_type or ""
 
-    def submit(self, settings, callbacks, plugin_data=None):
+    def submit(self, settings, callbacks, plugin_data=None, **options):
         raise RuntimeError("Regeneration is unavailable")
+
+    def forget_output(self, path):
+        pass
 
     def h3_status(self):
         return {"installed": False, "problems": ["the editor is not running inside WanGP"]}

@@ -1,4 +1,5 @@
 // Editor bootstrap: builds the panels, menus, toolbar, transport, keyboard shortcuts and project persistence.
+import { EnhanceJobs, openEnhance, canEnhance } from "./enhance.js";
 import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
 import { api, el, toast, showMenu, closeMenu, modal, prompt_, confirm_, debounce, isTyping, timecode, uid, clock, clockMode_, setClockMode } from "./util.js";
@@ -655,6 +656,8 @@ function contextMenu(x, y, hit) {
         "-", { label: "None", disabled: !clip.label, action: () => M.edit("Clip colour", () => M.setClipLabel(new Set([...state.selection, clip.id]), null)) }] },
       replaceItem(clip, hit.row),
       hit.row.kind === "video" && M.mediaOf(clip)?.kind === "video" ? { label: "Stabilise…", action: () => openStabilise(clip) } : null,
+      hit.row.kind === "video" && canEnhance(clip) ? { label: "Enhance…", title: "Upscale it or apply DLSS 5 Neural Rendering (or another of WanGP's upscalers), previewed first, and keep the result as a take",
+        action: () => openEnhance(app, clip.id) } : null,
       audioClipsOf([...state.selection, clip.id]).length ? { label: "Audio", submenu: [
         { label: "Normalise loudness…", action: () => { if (!state.selection.has(clip.id)) M.select([clip.id]); openNormalise(app); } },
         hit.row.kind === "audio" ? { label: "Duck under dialogue…", title: "Lower this clip while someone speaks on the other audio tracks", action: () => { if (!state.selection.has(clip.id)) M.select([clip.id]); openDuck(app); } } : null] } : null,
@@ -850,6 +853,7 @@ async function main() {
   app.transitions = new TransitionsPanel(app);
   app.effects = new EffectsPanel(app);
   app.regen = new RegenJobs(app);
+  app.enhanceJobs = new EnhanceJobs(app);
   state.h3Snap = localStorage.getItem("ve_h3snap") === "1";
   initCollapsible(document.body);
   bus.on("regen-jobs", () => app.timeline && app.timeline.draw());

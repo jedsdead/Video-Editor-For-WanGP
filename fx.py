@@ -42,8 +42,26 @@ def params_at(clip, fx, tau):
     return out
 
 
+DEHAZE_SIGMA, CLARITY_SIGMA = 0.02, 0.015   # fractions of the layer height (effects.js)
+
+
+def grade_tone(grade):
+    """Dehaze and Clarity from a grade (Colour page), or None when both are off (mirrors effects.gradeTone)."""
+    if not grade or grade.get("enabled") is False:
+        return None
+    d = min(1.0, max(-1.0, float(grade.get("dehaze") or 0)))
+    c = min(1.0, max(-1.0, float(grade.get("clarity") or 0)))
+    return (d, c) if abs(d) > 1e-4 or abs(c) > 1e-4 else None
+
+
+def _has_tone(clip):
+    return bool(grade_tone(clip.get("grade")) or T.keys_of(clip, "grade:dehaze") or T.keys_of(clip, "grade:clarity"))
+
+
 def active(clip):
-    return [fx for fx in (clip.get("effects") or []) if fx.get("on", True) and fx.get("type") in DEFAULTS]
+    """The clip's enabled effects; a Dehaze / Clarity grade adds a "_tone" step that runs first."""
+    found = [fx for fx in (clip.get("effects") or []) if fx.get("on", True) and fx.get("type") in DEFAULTS]
+    return [{"type": "_tone"}, *found] if _has_tone(clip) else found
 
 
 def frame_seed(frame_index):
@@ -148,7 +166,44 @@ class Effects:
     def apply(self, img, clip, tau, frame_index):
         """Run a clip's enabled effects, in order, on premultiplied RGBA (4, H, W)."""
         for fx in active(clip):
+            if fx["type"] == "_tone":
+                grade = T.grade_at(clip, tau) if T.has_grade_keys(clip) else clip.get("grade")
+                img = self.tone(img, grade_tone(grade))
+                continue
             img = self.one(img, fx["type"], params_at(clip, fx, tau), frame_index)
+        return img
+
+    def _straight(self, img):
+        a = img[3:4]
+        return self.torch.where(a > 0, img[:3] / a.clamp(min=1e-6), self.torch.zeros_like(img[:3])).clamp(0, 1), a
+
+    def tone(self, img, tone):
+        """Dehaze, then Clarity, on premultiplied RGBA (effects.js types 16-18)."""
+        if not tone:
+            return img
+        torch = self.torch
+        _, h, w = img.shape
+        dehaze, clarity = tone
+        if dehaze > 1e-4:
+            s, a = self._straight(img)
+            dark = torch.minimum(torch.minimum(img[0:1], img[1:2]), img[2:3])
+            blurred = self.blur(torch.cat([dark, img[3:4]], 0), DEHAZE_SIGMA * h, DEHAZE_SIGMA * h)
+            dk = torch.where(blurred[1:2] > 0, blurred[0:1] / blurred[1:2].clamp(min=1e-6), torch.zeros_like(dark)).clamp(0, 1)
+            t = (1.0 - 0.75 * dehaze * dk / 0.95).clamp(min=0.2)
+            r = ((s - 0.95) / t + 0.95).clamp(0, 1)
+            img = torch.cat([r * a, a], 0)
+        elif dehaze < -1e-4:
+            s, a = self._straight(img)
+            k = -dehaze * 0.6
+            img = torch.cat([(s * (1 - k) + 0.9 * k) * a, a], 0)
+        if abs(clarity) > 1e-4:
+            s, a = self._straight(img)
+            bl, _ = self._straight(self.blur(img, CLARITY_SIGMA * h, CLARITY_SIGMA * h))
+            l = (s * self.luma).sum(0, keepdim=True)
+            wgt = 1 - (2 * l - 1) ** 2
+            k = clarity * 1.5 if clarity > 0 else clarity
+            r = (s + (s - bl) * k * wgt).clamp(0, 1)
+            img = torch.cat([r * a, a], 0)
         return img
 
     def one(self, img, kind, p, frame_index):

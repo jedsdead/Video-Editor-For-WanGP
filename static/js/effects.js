@@ -137,6 +137,25 @@ export function effectPasses(type, p, w, h, frame = 0) {
   }
 }
 
+// Dehaze and Clarity from a clip's grade (Colour page): passes run before the clip's own effects, after the grade.
+// Must stay in step with fx.py Effects.tone.
+export const DEHAZE_SIGMA = 0.02, CLARITY_SIGMA = 0.015;   // fractions of the layer height
+export function gradeTone(g) {
+  if (!g || g.enabled === false) return null;
+  const d = Math.max(-1, Math.min(1, Number(g.dehaze) || 0)), c = Math.max(-1, Math.min(1, Number(g.clarity) || 0));
+  return Math.abs(d) > 1e-4 || Math.abs(c) > 1e-4 ? { dehaze: d, clarity: c } : null;
+}
+export function tonePasses(tone, w, h) {
+  if (!tone) return [];
+  const aspect = w / Math.max(1, h);
+  const blur = (s) => [{ type: 0, a: [s / aspect, 0, 0, 0], dir: [1, 0] }, { type: 0, a: [s, 0, 0, 0], dir: [0, 1] }];
+  const out = [];
+  if (tone.dehaze > 1e-4) out.push({ keep: true }, { type: 16, a: [0, 0, 0, 0] }, ...blur(DEHAZE_SIGMA), { type: 17, a: [tone.dehaze, 0, 0, 0], useKept: true });
+  else if (tone.dehaze < -1e-4) out.push({ type: 17, a: [tone.dehaze, 0, 0, 0] });
+  if (Math.abs(tone.clarity) > 1e-4) out.push({ keep: true }, ...blur(CLARITY_SIGMA), { type: 18, a: [tone.clarity, 0, 0, 0], useKept: true });
+  return out;
+}
+
 // Full-screen effect pass on a premultiplied texture. vUv covers the layer; uTexel is one pixel in uv units.
 // Must stay in step with fx.py Effects.one.
 export const EFFECT_FS = `#version 300 es
@@ -244,6 +263,32 @@ void main() {
     vec4 b = texture(uKept, vUv); vec4 g = clamp(c * uA.x, 0.0, 1.0); g.rgb *= uCol;
     vec4 r = b + g - b * g;
     o = vec4(min(r.rgb, vec3(r.a)), r.a); return;
+  }
+  if (uType == 16) {                      // dehaze, dark channel: the smallest of r, g, b
+    float m = min(min(c.r, c.g), c.b);
+    o = vec4(m, m, m, c.a); return;
+  }
+  if (uType == 17) {                      // dehaze: amount (> 0 with the blurred dark channel; < 0 adds haze)
+    if (uA.x < 0.0) {
+      vec3 s = c.a > 0.0 ? clamp(c.rgb / c.a, 0.0, 1.0) : vec3(0.0);
+      float k = -uA.x * 0.6;
+      o = vec4(mix(s, vec3(0.9), k) * c.a, c.a); return;
+    }
+    vec4 b = texture(uKept, vUv);
+    vec3 s = b.a > 0.0 ? clamp(b.rgb / b.a, 0.0, 1.0) : vec3(0.0);
+    float dk = c.a > 0.0 ? clamp(c.r / c.a, 0.0, 1.0) : 0.0;
+    float t = max(1.0 - 0.75 * uA.x * dk / 0.95, 0.2);
+    vec3 r = clamp((s - 0.95) / t + 0.95, 0.0, 1.0);
+    o = vec4(r * b.a, b.a); return;
+  }
+  if (uType == 18) {                      // clarity: amount; midtone detail against the blurred layer
+    vec4 b = texture(uKept, vUv);
+    vec3 s = b.a > 0.0 ? clamp(b.rgb / b.a, 0.0, 1.0) : vec3(0.0);
+    vec3 bl = c.a > 0.0 ? clamp(c.rgb / c.a, 0.0, 1.0) : vec3(0.0);
+    float l = luma(s); float w = 1.0 - (2.0 * l - 1.0) * (2.0 * l - 1.0);
+    float k = uA.x > 0.0 ? uA.x * 1.5 : uA.x;
+    vec3 r = clamp(s + (s - bl) * k * w, 0.0, 1.0);
+    o = vec4(r * b.a, b.a); return;
   }
   if (uType == 12) {                      // posterize: levels, amount
     vec3 s = c.a > 0.0 ? clamp(c.rgb / c.a, 0.0, 1.0) : vec3(0.0);

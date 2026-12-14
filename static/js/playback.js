@@ -10,7 +10,7 @@ import { state, P, bus, levelAt, clipsOn, videoTracks, audioTracks, clipDur, src
 import { gradeUniforms } from "./grade.js";
 import { isAudioTransition } from "./transitions.js";
 import { drawTitle } from "./titles.js";
-import { drawGenerator, effectPasses, EFFECTS } from "./effects.js";
+import { drawGenerator, effectPasses, EFFECTS, gradeTone, tonePasses } from "./effects.js";
 const EFFECTS_KNOWN = new Set(Object.keys(EFFECTS));
 import { ensureLut } from "./lut.js";
 import { dbToGain, clamp } from "./util.js";
@@ -630,10 +630,12 @@ export class Playback {
   // Effect passes for a clip at clip time kt, as a function of the buffer size (null when it has none).
   effectsFor(clip, kt, t) {
     const list = (clip.effects || []).filter(f => f.on !== false && EFFECTS_KNOWN.has(f.type));
-    if (!list.length) return null;
+    // Dehaze and Clarity (from the grade) run first, as extra passes
+    const tone = gradeTone(hasGradeKeys(clip) ? gradeAt(clip, kt) : clip.grade);
+    if (!list.length && !tone) return null;
     const frame = Math.round(t * fps());
     const resolved = list.map(f => [f.type, effectParamsAt(clip, f, kt)]);
-    return (w, h) => resolved.flatMap(([type, params]) => effectPasses(type, params, w, h, frame));
+    return (w, h) => [...tonePasses(tone, w, h), ...resolved.flatMap(([type, params]) => effectPasses(type, params, w, h, frame))];
   }
 
   gradeFor(clip, kt) {
