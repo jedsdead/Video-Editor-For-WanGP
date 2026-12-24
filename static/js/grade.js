@@ -1,5 +1,5 @@
 // Colour grading maths (mirrors timeline_math.grade_params) and the lift/gamma/gain wheel widget.
-import { clamp } from "./util.js";
+import { clamp, dpr as DPR } from "./util.js";
 
 const RED_ANGLE = 104 * Math.PI / 180;
 const RANGES = { lift: 0.25, gamma: 0.5, gain: 0.5 };
@@ -150,7 +150,7 @@ export class ColorWheel {
   }
 
   resize() {
-    const size = Math.max(60, Math.round(this.canvas.clientWidth * devicePixelRatio));
+    const size = Math.max(60, Math.round(this.canvas.clientWidth * DPR()));
     if (this.canvas.width !== size) { this.canvas.width = this.canvas.height = size; this.background = null; }
     this.draw();
   }
@@ -183,10 +183,10 @@ export class ColorWheel {
     ctx.beginPath(); ctx.arc(n / 2, n / 2, r * 0.5, 0, Math.PI * 2); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(n / 2 - 6, n / 2); ctx.lineTo(n / 2 + 6, n / 2); ctx.moveTo(n / 2, n / 2 - 6); ctx.lineTo(n / 2, n / 2 + 6); ctx.stroke();
     const px = n / 2 + this.value.x * r, py = n / 2 - this.value.y * r;
-    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2 * devicePixelRatio;
-    ctx.beginPath(); ctx.arc(px, py, 5 * devicePixelRatio, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2 * DPR();
+    ctx.beginPath(); ctx.arc(px, py, 5 * DPR(), 0, Math.PI * 2); ctx.stroke();
     ctx.strokeStyle = "rgba(0,0,0,.6)"; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(px, py, 7 * devicePixelRatio, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(px, py, 7 * DPR(), 0, Math.PI * 2); ctx.stroke();
   }
 
   set(value, notify = false) {

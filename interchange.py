@@ -5,6 +5,8 @@
   are turned off, and markers. Grades, effects, masks, transforms and titles have no equivalent there and are left out
   (the export says so).
 - A CMX 3600 EDL of the main video track (V1), with its sound, for anything else.
+- OpenTimelineIO (.otio), out and in: Resolve 18.5+ reads it natively, other editors through OTIO's adapters. Clips keep
+  this editor's own settings in metadata, so a round trip loses nothing.
 - Collect: one ZIP with the project and every file it uses (and its LUTs), for archiving or moving machines; and
   opening such a ZIP, with every file relinked where it was unpacked.
 """
@@ -202,7 +204,7 @@ def to_xmeml(project):
     tl_name = next((t.get("name") for t in project.get("timelines") or [] if t.get("id") == project.get("activeTimeline")), None)
     seq_name = f"{name} · {escape(tl_name)}" if tl_name else name
     markers = "".join(f"<marker><name>{escape(m.get('name') or m.get('label') or '')}</name><comment>{escape(m.get('note') or '')}</comment>"
-                      f"<in>{F(m.get('time') or 0)}</in><out>-1</out></marker>" for m in project.get("markers") or [])
+                      f"<in>{F(m.get('t', m.get('time')) or 0)}</in><out>-1</out></marker>" for m in project.get("markers") or [])
     out.append('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="5">')
     out.append(f'<sequence id="sequence-1"><name>{seq_name}</name><duration>{total}</duration>{rate}'
                f"<timecode>{rate}<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>")
@@ -374,3 +376,234 @@ def open_collected(zip_path, dest_dir, luts_dir):
             item.pop("missing", None)
     project.pop("collected", None)
     return project
+
+
+# ---------------------------------------------------------------- OpenTimelineIO
+# .otio JSON, read by DaVinci Resolve (18.5 and later), and by Premiere, Avid, Final Cut and others through OTIO's adapters.
+# Every clip and transition also carries its full settings from this editor in metadata["video_editor"], so a timeline
+# sent out and back in keeps its grades, effects and keyframes; other editors ignore that and see plain clips.
+OTIO_COLOURS = {"RED": (255, 90, 90), "ORANGE": (255, 138, 61), "YELLOW": (255, 204, 77), "GREEN": (54, 196, 111),
+                "CYAN": (60, 200, 220), "BLUE": (79, 140, 255), "PURPLE": (184, 107, 255), "MAGENTA": (240, 80, 200),
+                "WHITE": (224, 224, 224), "BLACK": (30, 30, 30)}
+OTIO_HEX = {"RED": "#ff5a5a", "ORANGE": "#ff8a3d", "YELLOW": "#ffcc4d", "GREEN": "#36c46f", "CYAN": "#4f8cff", "BLUE": "#4f8cff",
+            "PURPLE": "#b86bff", "MAGENTA": "#b86bff", "PINK": "#ff5a5a", "WHITE": "#e0e0e0", "BLACK": "#e0e0e0"}
+
+
+def _otio_colour(hexcol):
+    m = re.match(r"^#?([0-9a-fA-F]{6})$", str(hexcol or ""))
+    if not m:
+        return "BLUE"
+    v = int(m.group(1), 16)
+    rgb = (v >> 16 & 255, v >> 8 & 255, v & 255)
+    return min(OTIO_COLOURS, key=lambda k: sum((a - b) ** 2 for a, b in zip(OTIO_COLOURS[k], rgb)))
+
+
+def _rt(seconds, rate):
+    return {"OTIO_SCHEMA": "RationalTime.1", "rate": float(rate), "value": float(round(float(seconds) * rate))}
+
+
+def _tr(start, dur, rate):
+    return {"OTIO_SCHEMA": "TimeRange.1", "start_time": _rt(start, rate), "duration": _rt(dur, rate)}
+
+
+def to_otio(project):
+    """The open timeline as an OTIO document (dict). Returns (doc, [notes])."""
+    settings = project.get("settings") or {}
+    fps = float(settings.get("fps") or 24)
+    media = project.get("media") or {}
+    clips = project.get("clips") or []
+    by_id = {c["id"]: c for c in clips}
+    notes = set()
+    trans_after = {}
+    for t in project.get("transitions") or []:
+        if t.get("a") in by_id and t.get("b") in by_id:
+            trans_after[t["a"]] = t
+    out_tracks = []
+    vt = tracks_of(project, "video")
+    for tr in vt + tracks_of(project, "audio"):
+        kind = tr.get("kind")
+        items = sorted([c for c in clips if c.get("trackId") == tr["id"]], key=lambda c: float(c.get("start") or 0))
+        children, cursor = [], 0.0
+        for i, c in enumerate(items):
+            start, dur = float(c.get("start") or 0), clip_len(c)
+            if start > cursor + 0.5 / fps:
+                children.append({"OTIO_SCHEMA": "Gap.1", "name": "", "source_range": _tr(0, start - cursor, fps), "effects": [], "markers": [], "metadata": {}})
+            item = media.get(c.get("mediaId")) or {}
+            speed = float(c.get("speed") or 1)
+            if (c.get("keys") or {}).get("speed"):
+                notes.add("speed ramps are carried as their average speed")
+                speed = abs(float(c.get("out") or 0) - float(c.get("in") or 0)) / max(1e-6, dur)
+            effects = []
+            if abs(speed - 1) > 1e-6 or c.get("reverse"):
+                effects.append({"OTIO_SCHEMA": "LinearTimeWarp.1", "name": "Speed", "effect_name": "LinearTimeWarp",
+                                "time_scalar": speed * (-1 if c.get("reverse") else 1), "metadata": {}})
+            if item.get("generator") or not item.get("path"):
+                ref = {"OTIO_SCHEMA": "GeneratorReference.1", "name": c.get("name") or item.get("name") or "",
+                       "generator_kind": item.get("kind") or "generator", "parameters": {},
+                       "available_range": _tr(0, dur, fps), "metadata": {}}
+                notes.add("titles, solids, gradients and adjustment layers come in as generators (empty in most editors)")
+            else:
+                ref = {"OTIO_SCHEMA": "ExternalReference.1", "name": item.get("name") or os.path.basename(item["path"]),
+                       "target_url": file_url(item["path"]), "available_range": _tr(0, float(item.get("duration") or dur), fps),
+                       "metadata": {}}
+            if kind == "video" and (c.get("grade") or c.get("effects")):
+                notes.add("grades and effects are kept for this editor only (other editors see the plain clips)")
+            # media time: the start of the part of the file used (in < out; reverse plays it backwards)
+            src_in = min(float(c.get("in") or 0), float(c.get("out") or 0))
+            children.append({"OTIO_SCHEMA": "Clip.1", "name": c.get("name") or item.get("name") or "",
+                             "source_range": _tr(src_in, dur, fps), "media_reference": ref, "effects": effects, "markers": [],
+                             "enabled": not c.get("disabled"),
+                             "metadata": {"video_editor": {"clip": c, "media": {k: item.get(k) for k in ("id", "kind", "name", "generator") if k in item}}}})
+            t = trans_after.get(c["id"])
+            nxt = items[i + 1] if i + 1 < len(items) else None
+            if t and nxt and nxt["id"] == t.get("b"):
+                d = float(t.get("duration") or 0)
+                before = d * (1.0 if t.get("align") == "end" else 0.0 if t.get("align") == "start" else 0.5)
+                if (t.get("type") or "dissolve") != "dissolve" and kind == "video":
+                    notes.add("transitions other than dissolves are dissolves in other editors")
+                children.append({"OTIO_SCHEMA": "Transition.1", "name": t.get("type") or "dissolve",
+                                 "transition_type": "SMPTE_Dissolve", "in_offset": _rt(before, fps), "out_offset": _rt(d - before, fps),
+                                 "metadata": {"video_editor": {"transition": t}}})
+            cursor = max(cursor, start + dur)
+        meta = {k: tr.get(k) for k in tr if k not in ("id",)}
+        out_tracks.append({"OTIO_SCHEMA": "Track.1", "name": tr.get("name") or "", "kind": "Video" if kind == "video" else "Audio",
+                           "children": children, "effects": [], "markers": [], "enabled": not (tr.get("hidden") or tr.get("mute")),
+                           "source_range": None, "metadata": {"video_editor": {"track": meta}}})
+    markers = [{"OTIO_SCHEMA": "Marker.2", "name": m.get("name") or "", "color": _otio_colour(m.get("color")), "comment": m.get("note") or "",
+                "marked_range": _tr(float(m.get("t", m.get("time")) or 0), 0, fps), "metadata": {"video_editor": {"marker": m}}}
+               for m in project.get("markers") or []]
+    tl_name = next((t.get("name") for t in project.get("timelines") or [] if t.get("id") == project.get("activeTimeline")), None)
+    doc = {"OTIO_SCHEMA": "Timeline.1", "name": tl_name or project.get("name") or "Timeline", "global_start_time": _rt(0, fps),
+           "tracks": {"OTIO_SCHEMA": "Stack.1", "name": "tracks", "children": out_tracks, "effects": [], "markers": markers,
+                      "source_range": None, "metadata": {}},
+           "metadata": {"video_editor": {"settings": {k: settings.get(k) for k in ("fps", "width", "height") if k in settings}}}}
+    if not any(t["children"] for t in out_tracks):
+        return None, ["The timeline is empty"]
+    return doc, sorted(notes)
+
+
+def _secs(rt, default_rate=24.0):
+    if not isinstance(rt, dict):
+        return 0.0
+    rate = float(rt.get("rate") or default_rate) or default_rate
+    return float(rt.get("value") or 0) / rate
+
+
+def path_from_file_url(url):
+    from urllib.parse import unquote, urlparse
+    url = str(url or "")
+    if not url:
+        return ""
+    p = urlparse(url)
+    if p.scheme in ("", "file"):
+        path = unquote(p.path if p.scheme == "file" else url)
+        if p.scheme == "file" and p.netloc and p.netloc not in ("", "localhost"):
+            path = "//" + p.netloc + path        # a network share
+        if re.match(r"^/[A-Za-z]:[/\\]", path):
+            path = path[1:]
+        return os.path.normpath(path)
+    return ""
+
+
+def from_otio(doc):
+    """Read an OTIO document (dict) into tracks of clips with timeline times in seconds, for the page to build a timeline
+    from. Returns {name, fps, settings, tracks, transitions, markers, notes}."""
+    if doc.get("OTIO_SCHEMA", "").startswith("SerializableCollection"):
+        doc = next((c for c in doc.get("children") or [] if str(c.get("OTIO_SCHEMA", "")).startswith("Timeline")), None) or {}
+    if not str(doc.get("OTIO_SCHEMA", "")).startswith("Timeline"):
+        raise ValueError("This isn't an OpenTimelineIO timeline")
+    meta = ((doc.get("metadata") or {}).get("video_editor") or {})
+    stack = doc.get("tracks") or {}
+    rates = []
+
+    def find_rate(node):
+        if isinstance(node, dict):
+            if node.get("OTIO_SCHEMA", "").startswith("RationalTime") and node.get("rate"):
+                rates.append(float(node["rate"]))
+                return
+            for v in node.values():
+                find_rate(v)
+                if len(rates) > 20:
+                    return
+        elif isinstance(node, list):
+            for v in node:
+                find_rate(v)
+    find_rate(stack)
+    fps = float((meta.get("settings") or {}).get("fps") or (max(set(rates), key=rates.count) if rates else 24))
+    notes = set()
+    tracks, transitions = [], []
+    for ti, ot in enumerate(stack.get("children") or []):
+        schema = str(ot.get("OTIO_SCHEMA", ""))
+        if not schema.startswith("Track"):
+            notes.add("nested stacks are left out")
+            continue
+        kind = "audio" if str(ot.get("kind", "Video")).lower() == "audio" else "video"
+        tmeta = ((ot.get("metadata") or {}).get("video_editor") or {}).get("track")
+        clips, cursor = [], 0.0
+        pending = None
+        for ch in ot.get("children") or []:
+            cs = str(ch.get("OTIO_SCHEMA", ""))
+            if cs.startswith("Transition"):
+                pending = {"in": _secs(ch.get("in_offset"), fps), "out": _secs(ch.get("out_offset"), fps),
+                           "meta": ((ch.get("metadata") or {}).get("video_editor") or {}).get("transition"),
+                           "a": len(clips) - 1, "name": ch.get("name") or ""}
+                continue
+            sr = ch.get("source_range") or {}
+            if cs.startswith("Gap"):
+                cursor += _secs(sr.get("duration"), fps)
+                pending = None
+                continue
+            if cs.startswith("Stack"):
+                notes.add("nested clips (compound clips) come in as gaps")
+                cursor += _secs(sr.get("duration") or (ch.get("source_range") or {}).get("duration"), fps)
+                pending = None
+                continue
+            if not cs.startswith("Clip"):
+                continue
+            ref = ch.get("media_reference")
+            if ref is None and isinstance(ch.get("media_references"), dict):
+                refs = ch["media_references"]
+                ref = refs.get(ch.get("active_media_reference_key") or "DEFAULT_MEDIA") or next(iter(refs.values()), None)
+            ref = ref or {}
+            avail = ref.get("available_range") or {}
+            if not sr:
+                sr = avail
+            dur = _secs(sr.get("duration"), fps)
+            media_start = _secs(avail.get("start_time"), fps) if avail else 0.0
+            src_in = max(0.0, _secs(sr.get("start_time"), fps) - media_start)
+            scalar = 1.0
+            for fx in ch.get("effects") or []:
+                fs = str(fx.get("OTIO_SCHEMA", ""))
+                if fs.startswith("LinearTimeWarp"):
+                    scalar *= float(fx.get("time_scalar") or 1)
+                elif fs.startswith("FreezeFrame"):
+                    scalar = 0.0
+            rs = str(ref.get("OTIO_SCHEMA", ""))
+            path = path_from_file_url(ref.get("target_url")) if rs.startswith("ExternalReference") else ""
+            if rs.startswith("ImageSequenceReference"):
+                notes.add("image sequences are left out")
+            cmeta = (ch.get("metadata") or {}).get("video_editor") or {}
+            speed = abs(scalar) if abs(scalar) > 1e-6 else 1.0
+            clips.append({"name": ch.get("name") or "", "path": path, "start": cursor, "dur": dur, "in": src_in,
+                          "out": src_in + dur * speed, "speed": speed, "reverse": scalar < 0, "freeze": abs(scalar) <= 1e-6,
+                          "enabled": ch.get("enabled", True) is not False,
+                          "generator": (ref.get("generator_kind") if rs.startswith("GeneratorReference") else None),
+                          "meta": cmeta.get("clip"), "media": cmeta.get("media")})
+            if pending and pending["a"] == len(clips) - 2:
+                transitions.append({"track": len(tracks), "a": pending["a"], "b": len(clips) - 1,
+                                    "duration": pending["in"] + pending["out"], "before": pending["in"], "meta": pending["meta"],
+                                    "name": pending["name"]})
+            pending = None
+            cursor += dur
+        tracks.append({"kind": kind, "name": ot.get("name") or "", "enabled": ot.get("enabled", True) is not False,
+                       "meta": tmeta, "clips": clips})
+    markers = []
+    for m in (stack.get("markers") or []):
+        mm = ((m.get("metadata") or {}).get("video_editor") or {}).get("marker")
+        t = _secs((m.get("marked_range") or {}).get("start_time"), fps)
+        markers.append({"t": t, "name": m.get("name") or "", "note": m.get("comment") or "",
+                        "color": (mm or {}).get("color") or OTIO_HEX.get(str(m.get("color") or "").upper(), "#4f8cff")})
+    if not any(t["clips"] for t in tracks):
+        raise ValueError("The timeline has no clips this editor can use")
+    return {"name": doc.get("name") or "Imported timeline", "fps": fps, "settings": meta.get("settings") or {},
+            "tracks": tracks, "transitions": transitions, "markers": markers, "notes": sorted(notes)}

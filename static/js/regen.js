@@ -4,6 +4,8 @@ import * as M from "./model.js";
 import { applyRender } from "./finalrender.js";
 import { state, P, bus } from "./model.js";
 import { api, el, modal, toast, timecode, clamp } from "./util.js";
+import { SettingsSource } from "./genpresets.js";
+import { RefModsField } from "./refmodspick.js";
 
 const PREFS = "ve_regen_prefs";
 const loadPrefs = () => { try { return JSON.parse(localStorage.getItem(PREFS) || "{}"); } catch (_) { return {}; } };
@@ -391,9 +393,10 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
     const input = el("input", { type: "radio", name, value, checked, ...extra });
     return { input, row: el("label.rrow", {}, input, el("span", {}, label)) };
   };
-  const srcClip = radio("rg_src", "clip", "This clip's settings", !prefs.useCurrent || !status.current);
-  const srcCurrent = radio("rg_src", "current", status.current ? `Current Media Generator settings (${status.current.name})` : "Current Media Generator settings (open the Video Generator tab first)",
-    !!prefs.useCurrent && !!status.current, { disabled: !status.current });
+  const source = new SettingsSource({ status, clipLabel: "This clip's settings", onChange: () => prepare() });
+  const refmodsField = new RefModsField(app, { onChange: () => prepare() });
+  if (app.armedRefmods) refmodsField.setRows(app.armedRefmods, app.armedRefmodOptions);
+  let refmodsRow = null;
   const modelNote = el("div.dim.small");
 
   const seedSel = el("select", {},
@@ -435,7 +438,8 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
   const body = el("div.rgbody", {},
     el("div.dim", { style: { marginBottom: "8px" } }, `${clip.name || item.name} · source ${range[0].toFixed(2)}s – ${range[1].toFixed(2)}s (${shotLen.toFixed(2)}s)`),
     status.available ? null : el("div.warn", { style: { marginBottom: "8px" } }, status.reason || "Regeneration is unavailable"),
-    field("Settings", srcClip.row, srcCurrent.row, modelNote),
+    field("Settings", source.node, modelNote),
+    refmodsRow = field("RefMods", refmodsField.node),
     field("Seed", el("div", { style: { display: "flex", gap: "6px", alignItems: "center" } }, seedSel, seedInput), seedNote),
     field("Mode", modeRegen.row, modeExtend.row,
       el("div", { style: { display: "flex", gap: "6px", alignItems: "center", marginTop: "4px" } }, el("span.dim", {}, "Length"), length, el("span.dim", {}, "s"),
@@ -451,7 +455,7 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
   const go = m.box.querySelector("#btnRegenGo");
 
   let info = null;
-  const useCurrent = () => srcCurrent.input.checked;
+  const useCurrent = () => source.value.useCurrent;
   const mode = () => (modeExtend.input.checked ? "extend" : "regen");
 
   const frameRef = (which) => {
@@ -497,7 +501,10 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
     modelNote.textContent = "Loading…";
     try {
       const keep = promptBox.value && info && promptBox.value !== info.prompt;   // keep the user's edits
-      info = await api("api/regen/prepare", { method: "POST", body: { mediaId: orig.mediaId, range, useCurrent: useCurrent() } });
+      info = await api("api/regen/prepare", { method: "POST", body: { mediaId: orig.mediaId, range, useCurrent: useCurrent(), preset: source.value.preset, refmods: refmodsField.value, refmodOptions: refmodsField.options, refmodDefaults: refmodsField.defaults } });
+      refmodsField.setSource(info.refmodRows || []);
+      await refmodsField.ready;
+      refmodsRow.hidden = !(refmodsField.available && /minimax_h3/.test(info.model?.type || "")) && !(info.refmodRows || []).length && !refmodsField.edited;
       modelNote.textContent = `Model: ${info.model.name}`;
       for (const r of info.refmods || []) {
         const line = r.status === "relinked" ? `RefMod '${r.mod}' has moved since this clip was made: using ${r.now}.`
@@ -514,7 +521,6 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
     update();
   };
 
-  for (const r of [srcClip.input, srcCurrent.input]) r.addEventListener("change", prepare);
   for (const c of [seedSel, modeRegen.input, modeExtend.input, startSel, endSel, audioKeep.input, audioNew.input, length]) c.addEventListener("change", update);
 
   async function submit() {
@@ -528,7 +534,7 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
       if (!Number.isFinite(seed) || seed < 0) { error.textContent = "Enter a seed of 0 or more"; return; }
     }
     const req = {
-      project: P().name, clipId: clip.id, mediaId: orig.mediaId, range, useCurrent: useCurrent(), seed, mode: mode(),
+      project: P().name, clipId: clip.id, mediaId: orig.mediaId, range, useCurrent: useCurrent(), preset: source.value.preset, refmods: refmodsField.value, refmodOptions: refmodsField.options, refmodDefaults: refmodsField.defaults, seed, mode: mode(),
       length: clamp(parseFloat(length.value) || shotLen, 0.1, 60), extra: clamp(parseFloat(extra.value) || 2, 0.5, 30),
       startImage: startSel.disabled ? null : frameRef(startSel.value), endImage: endSel.disabled ? null : frameRef(endSel.value),
       audio: audioKeep.input.checked && !audioKeep.input.disabled ? "keep" : "new", prompt: promptBox.value,
@@ -545,5 +551,6 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
   }
 
   update();
+  await source.ready;
   prepare();
 }

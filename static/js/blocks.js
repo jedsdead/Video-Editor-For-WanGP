@@ -29,6 +29,11 @@ export function blockDialog(app, { trackId, t, block = null } = {}) {
         "Continue out of the clip before it, when it starts where that clip ends (otherwise a new shot)")),
       el("div.field.wide", {}, el("label", {}, "End image"), el("div", {}, endPick.node, el("div.dim.small", {}, "The picture the shot lands on (its last frame). Needs a model that takes end images (H3 FL2VA or Ref2VA)."))),
       startRow,
+      b && (b.block.refs?.length || b.block.audio?.length || b.block.refmods?.length) ? el("div.field.wide", {}, el("label", {}, "Sent with it"),
+        el("div.dim.small", {}, [b.block.refmods?.length ? `RefMods: ${b.block.refmods.map(r => String(r.mod).split("/").pop()).join(", ")}` : null,
+          b.block.refs?.length ? `${b.block.refs.length} reference picture${b.block.refs.length > 1 ? "s" : ""}` : null,
+          b.block.audio?.length ? `${b.block.audio.length} voice / audio sample${b.block.audio.length > 1 ? "s" : ""}` : null].filter(Boolean).join(" · ")
+          + ". Used when it's generated (you can still change them there).")) : null,
       el("div.field.wide", {}, el("label", {}, "Prompt"), prompt)),
     buttons: ["spacer", { label: "Cancel" }, { label: b ? "Save" : "Add block", primary: true, action: () => {
       const v = { prompt: prompt.value, seconds: Math.max(0.5, +secs.value || 5), cont: cont.checked, endImage: endPick.ref, startImage: startPick.ref };
@@ -60,7 +65,8 @@ export function generateBlock(app, block) {
 
 // A block's pictures for its generation: the end image always, the start image only for a new shot.
 function blockImages(b, plan) {
-  return { endImage: b.block.endImage || null, startImage: plan.mode === "new" ? b.block.startImage || null : null };
+  return { endImage: b.block.endImage || null, startImage: plan.mode === "new" ? b.block.startImage || null : null,
+           refs: b.block.refs || null, audio: b.block.audio || null, refmods: b.block.refmods || null, refmodOptions: b.block.refmodOptions || null };
 }
 
 let running = null;

@@ -712,10 +712,12 @@ function rippleAfter(trackIds, time, delta, exclude) {
 function afterLengthChange(changed) {
   const pid = primaryId();
   if (P().magnetic) { pack(); return; }
+  const done = new Set();   // a clip and its linked partners move what follows them once (both can be in changed)
   for (const { clip, oldEnd } of changed.sort((x, y) => y.oldEnd - x.oldEnd)) {
     const delta = clipEnd(clip) - oldEnd;
-    if (Math.abs(delta) < 1e-9 || clip.trackId === pid && P().magnetic) continue;
+    if (done.has(clip.id) || Math.abs(delta) < 1e-9 || clip.trackId === pid && P().magnetic) continue;
     const groupIds = new Set([clip.id, ...partners(clip).map(p => p.id)]);
+    for (const id of groupIds) done.add(id);
     rippleAfter(new Set([clip.trackId, ...partners(clip).map(p => p.trackId)]), oldEnd, delta, groupIds);
   }
 }
@@ -905,11 +907,16 @@ function slate(prompt, n) {
 export function blocks() {
   return P().clips.filter(c => c.block && trackKind(c.trackId) === "video").sort((a, b) => a.start - b.start || videoTracks().findIndex(t => t.id === a.trackId) - videoTracks().findIndex(t => t.id === b.trackId));
 }
-export function addBlock(trackId, start, { prompt = "", seconds = 5, cont = true, startImage = null, endImage = null } = {}) {
+export function addBlock(trackId, start, { prompt = "", seconds = 5, cont = true, startImage = null, endImage = null, refs = null, audio = null, refmods = null, refmodOptions = null, name = null } = {}) {
   const [clip] = newClipsForMedia(P().media[TITLE_MEDIA.id] || TITLE_MEDIA, trackId, null, snapFrame(Math.max(0, start)));
   clip.out = Math.max(frameDur(), snapFrame(seconds));
   clip.block = { prompt, cont, startImage, endImage };
-  clip.name = "To generate";
+  // sent with it (Refmods Studio's Prompt Builder): its own reference pictures, voice samples and RefMods
+  if (refs?.length) clip.block.refs = refs;
+  if (audio?.length) clip.block.audio = audio;
+  if (refmods) clip.block.refmods = refmods;
+  if (refmods && refmodOptions) clip.block.refmodOptions = refmodOptions;
+  clip.name = name ? `To generate · ${name}` : "To generate";
   clip.label = clip.label || "purple";
   clip.title = slate(prompt);
   P().clips.push(clip);

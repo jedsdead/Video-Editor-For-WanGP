@@ -1,6 +1,6 @@
 // Scopes: luma waveform, RGB parade, vectorscope and histogram, computed from the viewer image.
 import { bus } from "./model.js";
-import { el } from "./util.js";
+import { el, dpr as DPR } from "./util.js";
 
 const MODES = [["waveform", "Waveform"], ["parade", "RGB Parade"], ["vector", "Vectorscope"], ["histogram", "Histogram"]];
 
@@ -36,7 +36,7 @@ export class ScopesPanel {
     const sctx = this.sample.getContext("2d", { willReadFrequently: true });
     sctx.drawImage(source, 0, 0, w, h);
     const px = sctx.getImageData(0, 0, w, h).data;
-    const cw = Math.max(50, Math.round(this.canvas.clientWidth * devicePixelRatio)), ch = Math.max(50, Math.round(this.canvas.clientHeight * devicePixelRatio));
+    const cw = Math.max(50, Math.round(this.canvas.clientWidth * DPR())), ch = Math.max(50, Math.round(this.canvas.clientHeight * DPR()));
     if (this.canvas.width !== cw || this.canvas.height !== ch) { this.canvas.width = cw; this.canvas.height = ch; }
     const ctx = this.canvas.getContext("2d");
     ctx.fillStyle = "#08090b";
@@ -69,12 +69,12 @@ export class ScopesPanel {
     const tmp = document.createElement("canvas");
     tmp.width = cols; tmp.height = rows;
     tmp.getContext("2d").putImageData(img, 0, 0);
-    const pad = 22 * devicePixelRatio;
+    const pad = 22 * DPR();
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(tmp, pad, 4, cw - pad - 4, ch - 8);
     ctx.strokeStyle = "rgba(255,255,255,.12)";
     ctx.fillStyle = "rgba(255,255,255,.45)";
-    ctx.font = `${9 * devicePixelRatio}px Consolas, monospace`;
+    ctx.font = `${9 * DPR()}px Consolas, monospace`;
     for (const level of [0, 25, 50, 75, 100]) {
       const y = 4 + (ch - 8) * (1 - level / 100);
       ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(cw - 4, y); ctx.stroke();
@@ -112,7 +112,7 @@ export class ScopesPanel {
     ctx.beginPath(); ctx.moveTo(cw / 2, ch / 2); ctx.lineTo(cw / 2 + Math.cos(-2.15) * size / 2, ch / 2 + Math.sin(-2.15) * size / 2); ctx.stroke();
     ctx.drawImage(tmp, ox, oy, size, size);
     const targets = [["R", [0.75, 0, 0]], ["Mg", [0.75, 0, 0.75]], ["B", [0, 0, 0.75]], ["Cy", [0, 0.75, 0.75]], ["G", [0, 0.75, 0]], ["Yl", [0.75, 0.75, 0]]];
-    ctx.font = `${10 * devicePixelRatio}px Segoe UI, sans-serif`;
+    ctx.font = `${10 * DPR()}px Segoe UI, sans-serif`;
     for (const [label, [r, g, b]] of targets) {
       const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
       const cb = (b - y) / 1.8556, cr = (r - y) / 1.5748;

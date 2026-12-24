@@ -25,7 +25,7 @@ export async function openExportDialog(app, { clips: clipIds = null } = {}) {
   const name = el("input", { type: "text", value: chosen.length === 1 ? clipName(chosen[0]) : saved.filename || p.name || "export", style: { width: "100%" } });
   const size = el("select", {}, HEIGHTS.map(([v, l]) => el("option", { value: v, selected: String(saved.size ?? "project") === String(v) }, l)));
   const sizeNote = el("span.dim");
-  const fpsSel = el("select", {}, [["project", `Project (${s.fps} fps)`], [24, "24"], [25, "25"], [30, "30"], [48, "48"], [50, "50"], [60, "60"]]
+  const fpsSel = el("select", {}, [["project", `Project (${s.fps} fps)`], [12, "12"], [15, "15"], [24, "24"], [25, "25"], [30, "30"], [48, "48"], [50, "50"], [60, "60"]]
     .map(([v, l]) => el("option", { value: v, selected: String(saved.fps ?? "project") === String(v) }, l)));
   const codecs = status.codecs || [{ id: "h264", label: "H.264 (MP4)", kind: "video" }];
   const group = (kind, label) => el("optgroup", { label }, codecs.filter(c => (c.kind || "video") === kind).map(c => el("option", { value: c.id, selected: (saved.codec || "h264") === c.id }, c.label)));
@@ -76,8 +76,10 @@ export async function openExportDialog(app, { clips: clipIds = null } = {}) {
   const syncKind = () => {
     const kind = kindOf();
     const show = (node, on) => { const label = node.closest(".row") ? node.closest(".row").previousElementSibling : node.previousElementSibling; node.closest(".row") ? (node.closest(".row").hidden = !on) : (node.hidden = !on); if (label) label.hidden = !on; };
-    show(size, kind !== "audio"); show(fpsSel, kind === "video"); show(quality, kind === "video"); show(range, kind !== "still"); show(interp, kind !== "audio"); show(loudness, kind !== "still");
-    stillNote.textContent = kind === "still" ? `Saves the frame at the playhead (${timecode(state.playhead, s.fps)}) as an image.` : "";
+    show(size, kind !== "audio"); const gif = codec.value === "gif";
+    show(fpsSel, kind === "video"); show(quality, kind === "video" && !gif); show(range, kind !== "still"); show(interp, kind !== "audio"); show(loudness, kind !== "still" && !gif);
+    stillNote.textContent = kind === "still" ? `Saves the frame at the playhead (${timecode(state.playhead, s.fps)}) as an image.`
+      : gif ? "GIFs get large quickly: a smaller resolution (480 or 720) and a lower frame rate (12 or 15 fps) keep them manageable. No sound." : "";
   };
   codec.addEventListener("change", syncKind);
   const progress = el("div.progress", {}, el("div"));

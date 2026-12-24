@@ -62,6 +62,14 @@ class EditorService:
         self.export_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="video_editor_export")
         self.lock = threading.Lock()
         self.regen = RG.RegenService(self.registry, self.data_root, host or RG.NoHost())
+        from . import presets as PR
+        self.presets = PR.Presets(os.path.join(self.data_root, "presets"))
+        self.regen.presets = self.presets
+        from . import inbox as IB
+        if not IB.RECEIVE_DIR:
+            IB.register(receive_dir=os.path.join(self.data_root, "received"))
+        from . import picgen as PG
+        self.pictures = PG.PictureService(self.registry, self.data_root, self.regen.host, self.regen)
         self.compress = CP.CompressService(self.data_root, self.registry, self.temp_dir, R)
         self.enhance = EN.EnhanceService(self.registry, self.data_root, self.regen.host)
 
@@ -437,6 +445,88 @@ def create_app(get_config, host=None):
     def regen_status():
         return service.regen.status()
 
+    # ------------------------------------------------------------------ generation presets
+    @app.get("/api/presets")
+    def presets_list():
+        return {"presets": service.presets.list()}
+
+    @app.post("/api/presets")
+    def presets_save(payload: dict = Body(...)):
+        """Save the Media Generator's current settings (as captured when the editor's tab was opened) as a preset;
+        with replace, over an existing one."""
+        current = host.current_settings() if host is not None else None
+        try:
+            return service.presets.save(payload.get("name"), current or {}, model_name=host.model_name((current or {}).get("model_type")) if current else None,
+                                        replace_id=payload.get("replace"))
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+    @app.post("/api/presets/{pid}/rename")
+    def presets_rename(pid: str, payload: dict = Body(...)):
+        try:
+            return service.presets.rename(pid, payload.get("name"))
+        except (ValueError, OSError) as error:
+            raise HTTPException(400, str(error))
+
+    @app.delete("/api/presets/{pid}")
+    def presets_delete(pid: str):
+        try:
+            service.presets.delete(pid)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ Refmods Studio: pick existing RefMods
+    @app.get("/api/refmods")
+    def refmods_list():
+        from . import studio as ST
+        return {"available": ST.available(), "api": ST._api() is not None, "mods": ST.list_mods()}
+
+    @app.get("/api/refmods/thumb")
+    def refmods_thumb(id: str, big: int = 0):
+        from fastapi import Response
+        from . import studio as ST
+        data = ST.thumb(id, bool(big))
+        if not data:
+            raise HTTPException(404, "No preview")
+        return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "max-age=300"})
+
+    @app.post("/api/refmods/rows")
+    def refmods_rows(payload: dict = Body(...)):
+        """The rows a run sends for the editor's picks (Studio's own format)."""
+        from . import studio as ST
+        try:
+            rows, options = ST.state_rows(payload.get("picks") or [])
+            return {"rows": rows, "defaults": options}
+        except Exception as error:
+            raise HTTPException(400, f"Refmods Studio couldn't build the RefMods: {error}")
+
+    # ------------------------------------------------------------------ make a picture (an image model)
+    @app.post("/api/picture/prepare")
+    def picture_prepare(payload: dict = Body(...)):
+        try:
+            return service.pictures.prepare(payload)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+    @app.post("/api/picture/submit")
+    def picture_submit(payload: dict = Body(...)):
+        try:
+            return service.pictures.submit(payload)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+    @app.get("/api/picture/jobs")
+    def picture_jobs():
+        return {"jobs": service.pictures.list()}
+
+    @app.post("/api/picture/jobs/{job_id}/dismiss")
+    def picture_dismiss(job_id: str):
+        try:
+            return service.pictures.dismiss(job_id)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
     @app.post("/api/regen/prepare")
     def regen_prepare(payload: dict = Body(...)):
         try:
@@ -607,9 +697,13 @@ def create_app(get_config, host=None):
     def interchange(fmt: str, payload: dict = Body(...)):
         """The open timeline as FCP 7 XML (Premiere, Resolve) or a CMX 3600 EDL, saved with the exports."""
         project = payload.get("project") or {}
-        if fmt not in ("xml", "edl"):
+        if fmt not in ("xml", "edl", "otio"):
             raise HTTPException(400, "Unknown format")
-        text, notes = IX.to_xmeml(project) if fmt == "xml" else IX.to_edl(project)
+        if fmt == "otio":
+            doc, notes = IX.to_otio(project)
+            text = json.dumps(doc, indent=2) if doc else None
+        else:
+            text, notes = IX.to_xmeml(project) if fmt == "xml" else IX.to_edl(project)
         if not text:
             raise HTTPException(400, "; ".join(notes) or "Nothing to export")
         tl = next((t.get("name") for t in project.get("timelines") or [] if t.get("id") == project.get("activeTimeline")), None)
@@ -617,6 +711,34 @@ def create_app(get_config, host=None):
         with open(out, "w", encoding="utf-8", newline="\r\n" if fmt == "edl" else None) as handle:
             handle.write(text)
         return {"name": os.path.basename(out), "path": out, "notes": notes}
+
+    @app.post("/api/interchange/otio/import")
+    async def interchange_otio_import(file: UploadFile = File(...)):
+        """An .otio timeline read into tracks of clips, with its files added to the media registry (used in place)."""
+        raw = await file.read()
+        try:
+            data = IX.from_otio(json.loads(raw.decode("utf-8-sig")))
+        except (ValueError, UnicodeDecodeError) as error:
+            raise HTTPException(400, f"Couldn't read that timeline: {error}")
+        media, missing = {}, []
+        for track in data["tracks"]:
+            for c in track["clips"]:
+                p = c.get("path")
+                if not p or p in media or p in missing:
+                    continue
+                if not os.path.isfile(p):
+                    missing.append(p)
+                    continue
+                try:
+                    media[p] = service.registry.public(service.registry.register(p))
+                except Exception as error:
+                    missing.append(p)
+                    data["notes"].append(f"{os.path.basename(p)}: {error}")
+        if missing:
+            names = ", ".join(os.path.basename(p) for p in missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+            data["notes"].append(f"{len(missing)} file{'s' if len(missing) > 1 else ''} not found on this machine ({names}): those clips are left out")
+        data["media"] = media
+        return data
 
     def _collect(job_id, project, out):
         job = collect_jobs[job_id]
@@ -805,6 +927,124 @@ def create_app(get_config, host=None):
             os.remove(path)
         return {"ok": True}
 
+    # ------------------------------------------------------------------ activity (the status bar)
+    finished_seen = {}
+    REGEN_LABEL = {"extend": "Extend", "prepend": "Prepend", "replace": "Replace", "bridge": "Bridge", "new": "New shot", "fill": "Fill gap",
+                   "loop": "Loop", "render": "Final render", "regen": "Fresh take"}
+
+    def _activity():
+        """Every background job the editor runs, as one list: WanGP generations, exports, Compress, Enhance, Stabilise,
+        transcription and Collect. Finished ones stay a little while (errors longer) so the bar can say how they ended."""
+        out = []
+
+        def add(kind, job_id, label, status, progress=0.0, message="", cancel=True, extra=None):
+            key = f"{kind}:{job_id}"
+            active = status in ("queued", "running", "waiting")
+            if active:
+                finished_seen.pop(key, None)
+            else:
+                seen = finished_seen.setdefault(key, time.time())
+                if time.time() - seen > (90 if status == "error" else 20):
+                    return
+            out.append({"key": key, "kind": kind, "id": job_id, "label": label, "status": status, "progress": float(progress or 0),
+                        "message": str(message or ""), "cancel": bool(cancel and active), **(extra or {})})
+
+        for j in service.regen.list():
+            mode = j.get("mode") or ""
+            label = j.get("label") or (("Fresh take" if mode == "new" else "Regenerate") if j.get("kind") not in ("compose", "render") else REGEN_LABEL.get(mode, mode.title() or "Generation"))
+            add("regen", j["id"], label, j.get("status"), j.get("progress"), j.get("error") or j.get("message"), extra={"clipId": j.get("clipId")})
+        for job_id, job in list(service.jobs.items()):
+            p = job.public()
+            add("export", job_id, f"Export · {p.get('name') or ''}", p.get("status"), p.get("progress"), p.get("error") or p.get("message"))
+        for item in service.compress.list():
+            if item.get("status") in ("ready",):
+                continue
+            add("compress", item["id"], f"Compress · {item.get('name') or ''}", item.get("status"), item.get("progress"), item.get("error") or item.get("label"))
+        for j in service.enhance.list():
+            add("enhance", j["id"], f"Enhance · {j.get('label') or ''}", j.get("status"), j.get("progress"), j.get("error") or j.get("message"))
+        for j in service.pictures.list():
+            add("picture", j["id"], "Picture", j.get("status"), j.get("progress"), j.get("error") or j.get("message"))
+        for job_id, j in list(stab_jobs.items()):
+            add("stabilise", job_id, "Stabilise", j.get("status"), j.get("progress", 0), j.get("error") or j.get("stage"), cancel=False)
+        for job_id, j in list(speech_jobs.items()):
+            add("transcribe", job_id, "Transcribe", j.get("status"), j.get("progress"), j.get("message"))
+        for job_id, j in list(collect_jobs.items()):
+            add("collect", job_id, "Collect project", j.get("status"), j.get("progress"), j.get("error") or j.get("message"), cancel=False)
+        return out
+
+    @app.get("/api/activity")
+    def activity():
+        gpu = None
+        try:
+            from . import gpu as GPU
+            info = GPU.mem_get_info()
+            if info:
+                gpu = {"name": GPU.name(), "used": info[1] - info[0], "total": info[1]}
+        except Exception:
+            gpu = None
+        return {"jobs": _activity(), "gpu": gpu}
+
+    @app.post("/api/activity/{kind}/{job_id}/cancel")
+    def activity_cancel(kind: str, job_id: str):
+        if kind == "regen":
+            service.regen.cancel(job_id)
+        elif kind == "export" and job_id in service.jobs:
+            service.jobs[job_id].cancel_event.set()
+        elif kind == "compress":
+            service.compress.cancel(job_id)
+        elif kind == "enhance":
+            service.enhance.cancel(job_id)
+        elif kind == "picture":
+            service.pictures.cancel(job_id)
+        elif kind == "transcribe" and job_id in speech_jobs:
+            speech_jobs[job_id]["cancel"] = True
+        else:
+            raise HTTPException(400, "This job can't be stopped")
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ to and from WanGP's pages
+    def sent_dir():
+        path = os.path.join(service.data_root, "sent")
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    @app.get("/api/send/caps")
+    def send_caps():
+        """What the model now in the Media Generator takes: start / end image, injected frames, a source video."""
+        if host is None:
+            return {"available": False, "reason": "The editor isn't running inside WanGP"}
+        return host.generator_caps()
+
+    @app.post("/api/send/apply")
+    def send_apply(payload: dict = Body(...)):
+        """Put a rendered frame or clip (from /api/export with purpose "send") into the Media Generator's settings. The
+        page then has WanGP refill its form and open its tab."""
+        if host is None:
+            raise HTTPException(400, "The editor isn't running inside WanGP")
+        path = os.path.abspath(str(payload.get("path") or ""))
+        if not os.path.isfile(path) or os.path.commonpath([path, os.path.abspath(sent_dir())]) != os.path.abspath(sent_dir()):
+            raise HTTPException(400, "That file isn't one the editor rendered for the Media Generator")
+        try:
+            return {"message": host.send_to_generator(payload.get("target"), path, payload.get("position"))}
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+    @app.post("/api/inbox")
+    def inbox_add(payload: dict = Body(...)):
+        """A picture or video right-clicked on WanGP's page (its URL there) for the open project."""
+        from . import inbox as IB
+        path = IB.path_from_url(payload.get("src"))
+        if not path:
+            raise HTTPException(400, "That isn't a file the editor can use (only WanGP's own pictures, videos and sounds)")
+        IB.enqueue([path], place=payload.get("place") or "bin")
+        return {"name": os.path.basename(path)}
+
+    @app.get("/api/inbox")
+    def inbox_take():
+        """Files queued for the editor (other plugins, WanGP's right-click menu), emptying the queue."""
+        from . import inbox as IB
+        return {"items": IB.take()}
+
     # ------------------------------------------------------------------ export
     @app.post("/api/export")
     def start_export(payload: dict = Body(...)):
@@ -812,10 +1052,12 @@ def create_app(get_config, host=None):
         R.detect_hw_codecs()      # a hardware encoder picked before detection finished still resolves
         codec = R.CODECS.get(options.get("codec") or "h264", R.CODECS["h264"])
         base = _safe_name(options.get("filename") or project.get("name") or "export")
-        out_path = os.path.join(service.exports_dir, base + codec["ext"])
+        # a frame or clip for the Media Generator goes in sent/ (inside WanGP's outputs, so its form can take it)
+        folder = sent_dir() if options.get("purpose") == "send" else service.exports_dir
+        out_path = os.path.join(folder, base + codec["ext"])
         counter = 1
         while os.path.exists(out_path):
-            out_path = os.path.join(service.exports_dir, f"{base}_{counter}{codec['ext']}")
+            out_path = os.path.join(folder, f"{base}_{counter}{codec['ext']}")
             counter += 1
         # enough room for the file and the temporary sound mix? (a rough, generous estimate)
         try:

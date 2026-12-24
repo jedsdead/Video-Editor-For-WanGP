@@ -1,6 +1,6 @@
 // The Audio page's analyser: a live spectrum of the master output (with peak hold), the loudness over the last
 // 30 seconds (momentary and short-term LUFS) and a stereo phase / balance meter.
-import { el, clamp } from "./util.js";
+import { el, clamp, dpr as DPR } from "./util.js";
 
 const F_LO = 20, F_HI = 20000, DB_LO = -100, DB_HI = -10;
 
@@ -39,7 +39,7 @@ export class SpectrumPanel {
   }
 
   fit(c) {
-    const dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+    const dpr = DPR(), w = c.clientWidth, h = c.clientHeight;
     if (!w || !h) return null;
     if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
     const g = c.getContext("2d");

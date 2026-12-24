@@ -43,6 +43,9 @@ export function lookRGB(style, s, amount = 1) {
 export const EFFECTS = {
   blur: { label: "Blur", params: [{ key: "amount", label: "Amount", min: 0, max: 100, step: 0.5, def: 20, unit: "%" }] },
   sharpen: { label: "Sharpen", params: [{ key: "amount", label: "Amount", min: 0, max: 300, step: 1, def: 60, unit: "%" }] },
+  denoise: { label: "Denoise", params: [
+    { key: "strength", label: "Strength", min: 0, max: 100, step: 0.5, def: 40, unit: "%" },
+    { key: "radius", label: "Radius", min: 1, max: 8, step: 0.1, def: 2.5, unit: "px" }] },
   vignette: { label: "Vignette", params: [
     { key: "amount", label: "Amount", min: 0, max: 100, step: 0.5, def: 50, unit: "%" },
     { key: "size", label: "Size", min: 0, max: 100, step: 0.5, def: 50, unit: "%" },
@@ -81,9 +84,12 @@ export const EFFECTS = {
     { key: "size", label: "Line spacing", min: 2, max: 12, step: 0.1, def: 4, unit: "px" }] },
 };
 // (glow is drawn in several passes: 11 picks out the bright parts, the blur spreads them, 15 adds them back)
-export const EFFECT_ORDER = ["blur", "sharpen", "vignette", "grain", "bw", "chroma", "flip", "pixelate", "aberration", "letterbox", "look",
+export const EFFECT_ORDER = ["blur", "sharpen", "denoise", "vignette", "grain", "bw", "chroma", "flip", "pixelate", "aberration", "letterbox", "look",
   "glow", "posterize", "invert", "scanlines"];
-export const EFFECT_TYPE_INDEX = Object.fromEntries(EFFECT_ORDER.map((id, i) => [id, i]));
+// Shader type numbers are fixed (15-18 are inner passes of glow, dehaze and clarity), so later effects get their own.
+const SHADER_TYPES = ["blur", "sharpen", "vignette", "grain", "bw", "chroma", "flip", "pixelate", "aberration", "letterbox", "look",
+  "glow", "posterize", "invert", "scanlines"];
+export const EFFECT_TYPE_INDEX = { ...Object.fromEntries(SHADER_TYPES.map((id, i) => [id, i])), denoise: 19 };
 
 export const GENERATORS = [
   { id: "__title__", kind: "title", label: "Title" },
@@ -102,6 +108,10 @@ const hexRgb = (hex) => {
   return [(v >> 16 & 255) / 255, (v >> 8 & 255) / 255, (v & 255) / 255];
 };
 
+// Denoise (shader type 19 and fx.py): taps 2 apart either side cover the radius; the colour sigma sets what counts as an edge.
+export const denoiseSpacing = (radius, h) => Math.max(0.5, (Number(radius) || 2.5) * h / 1080) / 2;
+export const denoiseSigma = (strength) => 0.02 + 0.13 * Math.max(0, Math.min(100, Number(strength) || 0)) / 100;
+
 // Shader passes for an effect with resolved parameter values. w, h: the layer's pixel size.
 // Each pass: {type, a: [4 floats], col: [r,g,b], dir: [x,y]}. Blur is two passes (horizontal, vertical).
 export function effectPasses(type, p, w, h, frame = 0) {
@@ -114,6 +124,8 @@ export function effectPasses(type, p, w, h, frame = 0) {
       return [{ type: t, a: [sigma / aspect, 0, 0, 0], dir: [1, 0] }, { type: t, a: [sigma, 0, 0, 0], dir: [0, 1] }];
     }
     case "sharpen": return p.amount > 0 ? [{ type: t, a: [p.amount / 100, Math.max(1, 0.0015 * h), 0, 0] }] : [];
+    // edge-preserving (bilateral) 5x5: tap spacing in pixels (radius scaled to the layer height), colour sigma
+    case "denoise": return p.strength > 0 ? [{ type: t, a: [denoiseSpacing(p.radius, h), denoiseSigma(p.strength), 0, 0] }] : [];
     case "vignette": return [{ type: t, a: [p.amount / 100, 0.1 + 0.8 * p.size / 100, 0.05 + 0.9 * p.softness / 100, aspect] }];
     case "grain": return p.amount > 0 ? [{ type: t, a: [p.amount / 100, Math.max(1e-3, p.size * h / 1080), Math.round(frame) % 997, 0] }] : [];
     case "bw": return [{ type: t, a: [p.amount / 100, 0, 0, 0] }];
@@ -289,6 +301,17 @@ void main() {
     float k = uA.x > 0.0 ? uA.x * 1.5 : uA.x;
     vec3 r = clamp(s + (s - bl) * k * w, 0.0, 1.0);
     o = vec4(r * b.a, b.a); return;
+  }
+  if (uType == 19) {                      // denoise: bilateral 5x5; tap spacing in pixels, colour sigma
+    vec4 acc = vec4(0.0); float wsum = 0.0; float k = 0.5 / (uA.y * uA.y);
+    for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
+      vec2 d = vec2(float(i), float(j));
+      vec4 s = texture(uSrc, vUv + d * uTexel * uA.x);
+      vec3 e = s.rgb - c.rgb;
+      float w = exp(-0.32 * dot(d, d) - dot(e, e) * k);
+      acc += s * w; wsum += w;
+    }
+    o = acc / wsum; return;
   }
   if (uType == 12) {                      // posterize: levels, amount
     vec3 s = c.a > 0.0 ? clamp(c.rgb / c.a, 0.0, 1.0) : vec3(0.0);

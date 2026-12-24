@@ -61,3 +61,15 @@ export function initCollapsible(root = document.body) {
   new MutationObserver((records) => { for (const r of records) r.addedNodes.forEach(scan); }).observe(root, { childList: true, subtree: true });
   scan(root);
 }
+
+// A section that starts folded the first time it's seen in this browser (after that, it stays as the user left it).
+export function foldByDefault(heading) {
+  const key = `section:${heading.toLowerCase()}`;
+  let seen;
+  try { seen = new Set(JSON.parse(localStorage.getItem("ve_collapsed_defaults") || "[]")); } catch (_) { seen = new Set(); }
+  if (seen.has(key)) return;
+  seen.add(key);
+  folded.add(key);
+  save();
+  try { localStorage.setItem("ve_collapsed_defaults", JSON.stringify([...seen])); } catch (_) { /* storage blocked */ }
+}

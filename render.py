@@ -24,6 +24,12 @@ CODECS = {
     "h265": {"label": "H.265 (MP4)", "ext": ".mp4", "video": ["-c:v", "libx265", "-preset", "medium", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"], "crf": True, "audio": ["-c:a", "aac", "-b:a", "192k"]},
     "av1": {"label": "AV1 (SVT-AV1, MP4, smallest)", "ext": ".mp4", "video": ["-c:v", "libsvtav1", "-preset", "8", "-pix_fmt", "yuv420p"],
             "quality": lambda q: ["-crf", str(max(0, min(63, round(q * 1.5))))], "audio": ["-c:a", "aac", "-b:a", "192k"], "sw": "libsvtav1"},
+    "webm": {"label": "WebM (VP9 + Opus, for the web)", "ext": ".webm", "video": ["-c:v", "libvpx-vp9", "-b:v", "0", "-deadline", "good", "-cpu-used", "3",
+             "-row-mt", "1", "-pix_fmt", "yuv420p"], "quality": lambda q: ["-crf", str(max(4, min(63, round(q * 1.6))))], "audio": ["-c:a", "libopus", "-b:a", "160k"]},
+    # an animated GIF: one palette made for the whole clip (frames that change weigh most), no sound
+    "gif": {"label": "Animated GIF (no sound)", "ext": ".gif", "noaudio": True, "video": [
+        "-filter_complex", "[0:v]split[a][b];[a]palettegen=stats_mode=diff:max_colors=256[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle",
+        "-loop", "0"]},
     "prores": {"label": "ProRes 422 HQ (MOV)", "ext": ".mov", "video": ["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"], "audio": ["-c:a", "pcm_s16le"]},
     "wav": {"label": "Audio only: WAV", "ext": ".wav", "kind": "audio", "audio": ["-c:a", "pcm_s16le"]},
     "mp3": {"label": "Audio only: MP3 320 kbps", "ext": ".mp3", "kind": "audio", "audio": ["-c:a", "libmp3lame", "-b:a", "320k"]},
@@ -854,7 +860,7 @@ class ExportJob:
 
         has_audio = any(tl.kind(c) in ("audio", "video") and tl.tracks.get(c["trackId"], {}).get("kind") == "audio" for c in tl.clips.values())
         audio_path = None
-        if has_audio or kind == "audio":
+        if (has_audio and not codec.get("noaudio")) or kind == "audio":
             self.message = "Mixing audio..."
             audio_path = os.path.join(self.temp_dir, f"{self.id}_mix.wav")
             self._mix_audio(tl, start, end, audio_path, loudness=opts.get("loudness"))
@@ -886,7 +892,7 @@ class ExportJob:
                 audio[audio.index("-b:a") + 1] = str(opts["audioBitrate"])
             args += audio
         args += ["-t", f"{frames / tl.fps:.6f}"]
-        if codec["ext"] != ".mov":
+        if codec["ext"] == ".mp4":
             args += ["-movflags", "+faststart"]
         args.append(self.out_path)
         encoder = subprocess.Popen(args, stdin=subprocess.PIPE, stderr=subprocess.PIPE, **M.popen_kwargs())

@@ -12,10 +12,14 @@ class WanGPHost:
         self.plugin = plugin
         self._service = None
         self._current = None
+        self._state = None
+        self.inbox = []           # files other plugins (or WanGP's right-click menu) handed to the editor
 
     # Called from the plugin's on_tab_select with the browser's state: WanGP has just saved the Media Generator form
     # into it, so this is the moment to remember the current model and settings.
     def capture(self, state):
+        if isinstance(state, dict):
+            self._state = state
         try:
             from shared.deepy.hybrid import service_for
             service = service_for(state)
@@ -117,6 +121,40 @@ class WanGPHost:
                 changed()
         except Exception:
             pass
+
+    # ------------------------------------------------------------------ Media Generator hand-off
+    def _live_state(self):
+        if self._state is not None:
+            return self._state
+        service = self._find_service()
+        return getattr(service, "_state", None)
+
+    def generator_target(self):
+        """(settings dict WanGP's form is filled from, model_type, model_def), for the model now in the Media Generator."""
+        state = self._live_state()
+        get = getattr(self.plugin, "get_current_model_settings", None)
+        if not isinstance(state, dict) or not callable(get):
+            raise ValueError("WanGP's Media Generator isn't reachable: open the Video Editor from its tab in WanGP")
+        model_type = state.get("model_type") if state.get("active_form", "add") == "add" else state.get("edit_model_type")
+        if not model_type:
+            raise ValueError("No model is selected in the Media Generator")
+        return get(state), model_type, self.model_def(model_type) or {}
+
+    def generator_caps(self):
+        from . import sendgen
+        try:
+            _settings, model_type, model_def = self.generator_target()
+        except ValueError as error:
+            return {"available": False, "reason": str(error)}
+        return {"available": True, "model": self.model_name(model_type), "fps": float(model_def.get("fps", 16) or 16),
+                "can": sendgen.capabilities(model_def)}
+
+    def send_to_generator(self, target, path, position=None):
+        from . import sendgen
+        settings, model_type, model_def = self.generator_target()
+        name = self.model_name(model_type)
+        note = sendgen.apply(settings, model_def, target, path, position, model_name=name)
+        return f"{name}: {note}"
 
     def h3_status(self):
         try:

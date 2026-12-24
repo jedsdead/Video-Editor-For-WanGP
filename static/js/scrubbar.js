@@ -2,7 +2,7 @@
 // the whole timeline with its shots, markers, in / out range and the playhead; click or drag to move the playhead.
 import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
-import { el, clamp, clock } from "./util.js";
+import { el, clamp, clock, toLocal, dpr as DPR } from "./util.js";
 
 export class ScrubBar {
   constructor(app) {
@@ -26,7 +26,7 @@ export class ScrubBar {
       const r = this.canvas.getBoundingClientRect();
       this.tip.hidden = false;
       this.tip.textContent = clock(t, M.fps());
-      this.tip.style.left = `${clamp(e.clientX - r.left, 30, r.width - 30)}px`;
+      this.tip.style.left = `${clamp(toLocal(e.clientX - r.left), 30, toLocal(r.width) - 30)}px`;
     });
     const up = () => { this.drag = false; };
     this.canvas.addEventListener("pointerup", up);
@@ -42,7 +42,7 @@ export class ScrubBar {
   drawSoon() { if (this.raf || !this.shown()) return; this.raf = requestAnimationFrame(() => { this.raf = null; this.draw(); }); }
 
   draw() {
-    const c = this.canvas, dpr = window.devicePixelRatio || 1;
+    const c = this.canvas, dpr = DPR();
     const w = c.clientWidth, h = c.clientHeight;
     if (!w || !h || !P()) return;
     if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }

@@ -4,7 +4,7 @@
 // treble shelves up and down, and the cut, band-pass and notch frequencies left and right.
 import * as M from "./model.js";
 import { GEQ_BANDS, AUDIO_EFFECTS } from "./audiofx.js";
-import { clamp } from "./util.js";
+import { clamp, dpr as DPR } from "./util.js";
 
 export const MONITORED = ["geq", "peak", "eq", "lowcut", "highcut", "bandpass", "notch", "autofilter"];
 const F_LO = 20, F_HI = 20000, DB = 18, SPEC_LO = -100, SPEC_HI = -20;
@@ -132,7 +132,7 @@ export function eqMonitor(app, clipId, fxId, label) {
     requestAnimationFrame(draw);
     const fx = live();
     if (!fx || canvas.offsetParent === null) return;   // folded or hidden
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = DPR();
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
     const g = canvas.getContext("2d");

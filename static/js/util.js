@@ -13,6 +13,28 @@ export async function api(path, { method = "GET", body, raw = false } = {}) {
   return raw ? res : res.json();
 }
 
+// ------------------------------------------------------------ interface size
+// The whole page is scaled with CSS zoom (Interface size). Pointer positions (clientX / clientY) and element boxes
+// (getBoundingClientRect, innerWidth) are then in screen pixels, while sizes and positions written in CSS are in the
+// page's own pixels: divide screen pixels by uiZoom() to place or measure anything inside the page.
+let zoomLevel = 1;
+export function uiZoom() { return zoomLevel; }
+export function setUiZoom(z) {
+  zoomLevel = z > 0 ? z : 1;
+  document.documentElement.style.zoom = zoomLevel === 1 ? "" : String(zoomLevel);
+  document.documentElement.style.setProperty("--z", String(zoomLevel));   // viewport units are zoomed too: CSS divides them by --z
+}
+export const toLocal = (screenPx) => screenPx / zoomLevel;
+export const viewW = () => window.innerWidth / zoomLevel;    // the window, in page pixels
+export const viewH = () => window.innerHeight / zoomLevel;
+// a pointer event's position inside an element, in that element's own (page) pixels
+export function localPoint(e, node) {
+  const r = node.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / zoomLevel, y: (e.clientY - r.top) / zoomLevel };
+}
+// device pixels per page pixel: for sharp canvases
+export const dpr = () => (window.devicePixelRatio || 1) * zoomLevel;
+
 export const clamp = (v, lo, hi) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo);
 export const lerp = (a, b, t) => a + (b - a) * t;
 let idCounter = 0;
@@ -123,20 +145,26 @@ export function closeMenu() {
 
 // Opens below y when it fits; otherwise on the side with more room, scrolling when it's taller than that room (so a
 // long menu never slides up over the button that opened it).
+// x, y, alignRight and above are screen positions (clientX, getBoundingClientRect); everything is worked out in page pixels.
 function placeMenu(menu, x, y, alignRight = null, above = null) {
+  const z = zoomLevel, W = viewW(), H = viewH();
+  x /= z; y /= z;
+  if (alignRight !== null) alignRight /= z;
+  if (above !== null) above /= z;
   let rect = menu.getBoundingClientRect();
+  let mw = rect.width / z, mh = rect.height / z;
   let left = x;
-  if (alignRight !== null && left + rect.width > window.innerWidth - 6) left = alignRight - rect.width;
-  menu.style.left = `${Math.max(6, Math.min(left, window.innerWidth - rect.width - 6))}px`;
-  const below = window.innerHeight - y - 6;
+  if (alignRight !== null && left + mw > W - 6) left = alignRight - mw;
+  menu.style.left = `${Math.max(6, Math.min(left, W - mw - 6))}px`;
+  const below = H - y - 6;
   const roomAbove = (above ?? y) - 6;
-  if (rect.height <= below || below >= roomAbove || below >= 240) {
-    if (rect.height > below) menu.style.maxHeight = `${Math.max(120, below)}px`;
+  if (mh <= below || below >= roomAbove || below >= 240) {
+    if (mh > below) menu.style.maxHeight = `${Math.max(120, below)}px`;
     menu.style.top = `${y}px`;
   } else {
-    if (rect.height > roomAbove) menu.style.maxHeight = `${roomAbove}px`;
-    rect = menu.getBoundingClientRect();
-    menu.style.top = `${Math.max(6, (above ?? y) - rect.height)}px`;
+    if (mh > roomAbove) menu.style.maxHeight = `${roomAbove}px`;
+    rect = menu.getBoundingClientRect(); mh = rect.height / z;
+    menu.style.top = `${Math.max(6, (above ?? y) - mh)}px`;
   }
 }
 
@@ -149,6 +177,7 @@ function buildMenu(items, level) {
     const sub = item.submenu && item.submenu.filter(Boolean);
     const row = el("div.mi", {}, el("span.check", {}, item.check === undefined ? "" : (item.check ? "✓" : "")), el("span", {}, item.swatch ? el("span.mswatch", { style: { background: item.swatch } }) : null, item.label),
       sub ? el("span.kbd.subarrow", {}, "›") : item.kbd ? el("span.kbd", {}, item.kbd) : null);
+    if (item.title) row.title = item.title;
     if (item.disabled || (sub && !sub.length)) row.classList.add("disabled");
     if (sub) {
       row.classList.add("hassub");

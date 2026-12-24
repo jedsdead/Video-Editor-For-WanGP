@@ -6,10 +6,13 @@ import { api, el, toast, showMenu, closeMenu, modal, prompt_, confirm_, debounce
 import { Renderer } from "./renderer.js";
 import { Playback, diag } from "./playback.js";
 import { Timeline } from "./timeline.js";
-import { Docks, PLACE_NAMES } from "./docks.js";
+import { Docks, PAGE_NAMES } from "./docks.js";
+import { applyUi, openUiPopover, onUiChange, stepSize, watchHelp, uiSettings } from "./ui.js";
+import { ViewerPopout } from "./popout.js";
+import { StatusBar } from "./statusbar.js";
 import { openNormalise, openDuck, audioClipsOf } from "./audiotools.js";
 import { CaptionsPanel } from "./captions.js";
-import { exportInterchange, collectProject, openCollected } from "./handoff.js";
+import { exportInterchange, collectProject, openCollected, importOtio } from "./handoff.js";
 import { blockDialog, generateBlock, generateAll, stopAll, generatingAll, planFor, openDrift } from "./blocks.js";
 import { MediaBin } from "./mediabin.js";
 import { Inspector } from "./inspector.js";
@@ -32,6 +35,9 @@ import { ScrubBar } from "./scrubbar.js";
 import { openShotDetect } from "./shotdetect.js";
 import { RegenJobs, openRegenDialog, canRegenerate } from "./regen.js";
 import { openGenerate, sides, MODE_LABEL } from "./gendialog.js";
+import { clipSendItems, playheadSendItems, startInbox } from "./sendgen.js";
+import { GeneratePage } from "./genpage.js";
+import { openPresetManager } from "./genpresets.js";
 
 const $ = (id) => document.getElementById(id);
 const app = { status: {} };
@@ -107,7 +113,7 @@ async function newProject() {
 
 async function openProjectDialog() {
   const list = await api("api/projects").catch(() => []);
-  const box = el("div.browser-list", { style: { height: "50vh" } });
+  const box = el("div.browser-list", { style: { height: "calc(50vh / var(--z, 1))" } });
   let m;
   for (const p of list) {
     box.append(el("div.brow", { style: { gridTemplateColumns: "22px 1fr 150px 30px" }, ondblclick: async () => { await saveNow(); await loadProject(p.name); m.close(); } },
@@ -366,6 +372,10 @@ function regenItems(clip, row) {
     gen.push({ label: { extend: "Extend after this clip…", prepend: "Prepend before this clip…", bridge: "Bridge into the next clip…",
       replace: "Replace, joining its neighbours…", loop: "Loop back to the first clip…" }[mode], disabled: !!sd.reason, action: () => openGenerate(app, mode, { clipId: clip.id }) });
   }
+  const range = rangeOn(clip);
+  gen.push("-", { label: range ? `Regenerate ${timecode(range[0], M.fps())} – ${timecode(range[1], M.fps())}, joining the rest…` : "Regenerate a range…",
+    title: "Mark a part of the clip with the Range tool (R) or in / out points (I / O): it's cut out and replaced by a generation that joins the footage either side",
+    disabled: !range || !!sides("replace", { clipId: clip.id }).reason, action: () => regenerateRange(clip, range[0], range[1]) });
   if (canRegenerate(clip)) gen.push("-", { label: "Fresh take, new seed (no pins)…", action: () => openRegenDialog(app, clip.id, "new") },
     { label: "Fresh take, same seed (no pins)…", action: () => openRegenDialog(app, clip.id, "same") });
   items.push({ label: "Generate", submenu: gen });
@@ -376,6 +386,30 @@ function regenItems(clip, row) {
   }
   return items;
 }
+
+// The marked range on a clip (the Range tool's, else the in / out points), clipped to it: [a, b], or null.
+function rangeOn(clip) {
+  const r = state.range ? [state.range.start, state.range.end] : P().inPoint != null && P().outPoint != null ? [P().inPoint, P().outPoint] : null;
+  if (!r || (state.range?.trackIds?.length && !state.range.trackIds.includes(clip.trackId))) return null;
+  const a = Math.max(r[0], clip.start), b = Math.min(r[1], M.clipEnd(clip));
+  const eps = M.frameDur() / 2;
+  if (b - a < 2 * M.frameDur() || (a <= clip.start + eps && b >= M.clipEnd(clip) - eps)) return null;
+  return [a, b];
+}
+
+// Cut the range out of the clip (with its linked sound) and open Replace on the piece, so the generation joins both sides.
+function regenerateRange(clip, a, b) {
+  let middle = null;
+  M.edit("Regenerate range", () => {
+    middle = M.getClip(clip.id);
+    if (a > middle.start + M.frameDur() / 2) middle = M.splitAt(a, { ids: new Set([middle.id]) }).find(c => c.trackId === clip.trackId) || middle;
+    if (b < M.clipEnd(middle) - M.frameDur() / 2) M.splitAt(b, { ids: new Set([middle.id]) });
+  });
+  state.range = null; bus.emit("range");
+  M.select([middle.id]);
+  openGenerate(app, "replace", { clipId: middle.id });
+}
+app.regenerateRange = (clip) => { const r = rangeOn(clip); if (r) regenerateRange(clip, r[0], r[1]); return !!r; };
 
 // Effects clipboard: the whole effect chain (with its keyframes) of one clip, pasted onto others (added after theirs).
 function copyEffects() {
@@ -444,6 +478,8 @@ function menuItems(name) {
     "-",
     { label: "Export timeline for Premiere / Resolve (XML)…", action: () => exportInterchange("xml") },
     { label: "Export EDL (main track)…", action: () => exportInterchange("edl") },
+    { label: "Export OpenTimelineIO (.otio)…", title: "For Resolve 18.5 or later, and other editors through OpenTimelineIO", action: () => exportInterchange("otio") },
+    { label: "Import OpenTimelineIO (.otio)…", title: "Opens it as a new timeline in this project, its files used where they are", action: importOtio },
     { label: "Collect project (ZIP with all media)…", action: async () => { await saveNow(); collectProject(); } },
   ];
   if (name === "edit") return [
@@ -467,9 +503,11 @@ function menuItems(name) {
     "-",
     { label: "Add marker", kbd: "Shift+M", action: addMarker },
     { label: "Freeze frame at playhead", kbd: "Shift+F", action: freezeFrame },
+    { label: "Send the frame at the playhead to the Video Generator", submenu: playheadSendItems() },
     { label: "Reverse selected clips", kbd: "Shift+R", action: toggleReverse },
     { label: "Add title at playhead", kbd: "Shift+T", action: () => app.effects.addGenerator(M.TITLE_MEDIA.id) },
     { label: "Detect shots in selected clip…", kbd: "Shift+D", action: detectShots },
+    { label: "Generation presets…", title: "Save the Media Generator's settings as presets, and choose which one generations use", action: () => openPresetManager() },
     { label: "Compare clips with current WanGP settings…", title: "Which generated clips were made with different settings (model, steps, LoRAs…) than the Media Generator has now", action: () => openDrift(app) },
     { label: "Insert gap at playhead…", title: "Move everything from the playhead on later (clips running through it are split)", action: async () => {
       const v = await prompt_("Insert gap at playhead", "Seconds of gap", "2");
@@ -491,6 +529,10 @@ function menuItems(name) {
   if (name === "view") return [
     ...app.docks.menuItems(),
     "-",
+    { label: "Layout", submenu: layoutItems() },
+    { label: "Interface size, density and help…", action: () => openUiPopover($("btnUi")) },
+    { label: app.popout?.open ? "Bring the viewer back" : "Pop out the viewer", action: () => app.popout.toggle() },
+    "-",
     { label: clockMode_() === "frames" ? "Clock: show timecode" : "Clock: show frame count", title: "Show times on the timeline and viewer as hh:mm:ss:ff or as a frame count (or click the clock)", action: () => bus.emit("toggle-clock") },
     { label: "Reload the viewer", title: "Start every video and audio player afresh (for a clip that shows black or has gone silent)", action: () => { app.playback.reloadViewer("menu"); toast("Viewer reloaded"); } },
     { label: "Audio scrubbing", check: app.playback.scrubAudio, action: () => { app.playback.scrubAudio = !app.playback.scrubAudio; localStorage.setItem("ve_scrub", app.playback.scrubAudio ? "1" : "0"); } },
@@ -503,7 +545,7 @@ function menuItems(name) {
     { label: "Zoom out", kbd: "-", action: () => app.timeline.setZoom(app.timeline.pps / 1.4) },
     { label: "Zoom to fit", kbd: "\\", action: () => app.timeline.zoomToFit() },
     "-",
-    { label: "Reset this page's panel layout", action: () => app.docks.reset() },
+    { label: "Reset this page's layout", action: () => app.docks.reset() },
   ];
   return [
     { label: "Keyboard shortcuts", kbd: "?", action: showShortcuts },
@@ -511,6 +553,55 @@ function menuItems(name) {
       el("p", {}, "A multi-track editor inside WanGP. Previews use lightweight proxies; exports render from the original files on " + (app.status.device || "the GPU") + "."),
       el("p.dim", {}, `Projects and cache: ${app.status.data_root || "?"}`)), buttons: ["spacer", { label: "Close" }] }) },
   ];
+}
+
+// The Layout menu: the built-in layout of each page, the ones saved under a name, and saving, renaming and sharing them.
+function layoutItems() {
+  const docks = app.docks;
+  const page = docks.page;
+  const current = (docks.layout.name || "").replace(/ \(changed\)$/, "");
+  const keys = { edit: "Shift+4", colour: "Shift+6", audio: "Shift+7" };
+  const saved = docks.savedLayouts();
+  const apply = (s) => { if (s.page !== docks.page) app.setPage(s.page); docks.applyLayout(s.name); syncLayoutLabel(); toast(`Layout “${s.name}”`); };
+  return [
+    { head: "Built in" },
+    ...Object.entries(PAGE_NAMES).map(([p, label]) => ({ label, kbd: keys[p], check: p === page && !current,
+      action: () => { app.setPage(p); if (docks.layout.name) { docks.reset(); syncLayoutLabel(); } } })),
+    { head: saved.length ? "Mine" : "Mine · none saved yet" },
+    ...saved.map(s => ({ label: `${s.name}${s.page !== page ? `  (${PAGE_NAMES[s.page]})` : ""}`, check: s.page === page && s.name === current, action: () => apply(s) })),
+    "-",
+    { label: "Save this layout as…", action: async () => {
+      const name = await prompt_("Save layout", `A name for this ${PAGE_NAMES[page]} page layout`, current || "My layout");
+      if (!name) return;
+      docks.saveLayoutAs(name.slice(0, 60)); syncLayoutLabel(); toast(`Saved layout “${name}”`);
+    } },
+    current ? { label: `Update “${current}”`, action: () => { docks.saveLayoutAs(current); syncLayoutLabel(); toast(`Updated “${current}”`); } } : null,
+    saved.length ? { label: "Rename or delete", submenu: saved.map(s => ({ label: s.name, submenu: [
+      { label: "Rename…", action: async () => { const n = await prompt_("Rename layout", "New name", s.name); if (n && !docks.renameLayout(s.name, n)) toast("That name is taken", "warn"); syncLayoutLabel(); } },
+      { label: "Delete", action: async () => { if (await confirm_("Delete layout", `Delete the layout “${s.name}”?`, "Delete")) { docks.deleteLayout(s.name); syncLayoutLabel(); } } }] })) } : null,
+    { label: `Reset the ${PAGE_NAMES[page]} page's layout`, action: () => { docks.reset(); syncLayoutLabel(); } },
+    "-",
+    { label: "Export layouts…", action: () => {
+      const blob = new Blob([JSON.stringify(docks.exportLayouts(), null, 1)], { type: "application/json" });
+      const a = el("a", { href: URL.createObjectURL(blob), download: "video-editor-layouts.json" });
+      document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    } },
+    { label: "Import layouts…", action: () => {
+      const input = el("input", { type: "file", accept: ".json,application/json" });
+      input.onchange = async () => {
+        try { const n = docks.importLayouts(JSON.parse(await input.files[0].text())); toast(`Imported ${n} layout${n === 1 ? "" : "s"}`); }
+        catch (e) { toast(`Couldn't import: ${e.message}`, "error"); }
+      };
+      input.click();
+    } },
+  ];
+}
+function syncLayoutLabel() { if (app.docks) $("layoutName").textContent = app.docks.layoutLabel(); }
+function syncProjectInfo() {
+  if (!P()) return;
+  const tl = M.timelineList?.().find(t => t.active);
+  const s = P().settings;
+  $("projectInfo").textContent = `${tl && M.timelineList().length > 1 ? `${tl.name} · ` : ""}${s.width}×${s.height} · ${s.fps} fps`;
 }
 
 function openMenu(btn) {
@@ -667,6 +758,7 @@ function contextMenu(x, y, hit) {
       hit.row.kind === "video" ? { label: "Freeze frame at playhead", kbd: "Shift+F", disabled: M.isStill(clip), action: freezeFrame } : null,
       hit.row.kind === "video" ? { label: "Detect shots…", kbd: "Shift+D", disabled: M.isStill(clip), action: () => openShotDetect(app, clip.id) } : null,
       ...regenItems(clip, hit.row),
+      hit.row.kind === "video" ? { label: "Send to the Video Generator", submenu: clipSendItems(clip, M.mediaOf(clip)?.kind === "video" && !M.isStill(clip)) } : null,
       hit.row.kind === "video" && M.mediaOf(clip)?.has_metadata && !M.isStill(clip) ? { label: "Split at sliding windows", action: () => app.regen.splitWindows(clip.id) } : null,
       ...compoundItems(clip),
       hit.row.kind === "video" && hit.row.track.id === M.primaryId() ? { label: state.selection.size > 1 ? "Render final (selected clips)…" : "Render final (this clip)…",
@@ -716,14 +808,14 @@ function contextMenu(x, y, hit) {
 
 function showShortcuts() {
   const rows = [
-    ["Shift+4 / 6 / 7", "Edit, Colour and Audio pages"], ["Space", "Play / pause"], ["J / K / L", "Shuttle back / stop / forward (press again for 2x, 4x, 8x)"], ["← / →", "Previous / next frame (Shift: 1 second)"],
+    ["Shift+4 / 5 / 6 / 7 / 8", "Edit, Generate, Colour, Audio and Compress pages"], ["Space", "Play / pause"], ["J / K / L", "Shuttle back / stop / forward (press again for 2x, 4x, 8x)"], ["← / →", "Previous / next frame (Shift: 1 second)"],
     ["Shift+D", "Detect shots in the selected clip"], ["Shift+M", "Add a marker"], ["Shift+F", "Freeze frame at the playhead"], ["Shift+R", "Reverse selected clips"], ["Shift+T", "Add a title"], ["C", "Crop handles on the viewer"],
     ["↑ / ↓", "Previous / next edit point"], ["Home / End", "Start / end of timeline"], ["I / O, Alt+X", "Mark in / out, clear"],
-    ["V / B / T / R", "Select / Blade / Trim / Range tool"], ["Shift+E", "Turn selected clips off / on"], ["Q / W", "Ripple-trim the clip's start / end to the playhead"], [K("Alt+← / →"), "Nudge selected clips a frame (Shift: 10)"], ["S / M", "Snapping / Magnetic timeline"], [K("Ctrl+Shift+L"), "Linked selection"],
+    [K("Ctrl+= / Ctrl+− / Ctrl+0"), "Interface size up / down / back to 100%"], ["V / B / T / R", "Select / Blade / Trim / Range tool"], ["Shift+E", "Turn selected clips off / on"], ["Q / W", "Ripple-trim the clip's start / end to the playhead"], [K("Alt+← / →"), "Nudge selected clips a frame (Shift: 10)"], ["S / M", "Snapping / Magnetic timeline"], [K("Ctrl+Shift+L"), "Linked selection"],
     [K("Ctrl+B"), "Split at playhead (selected clips, or all)"], ["Del / Shift+Del", "Delete / ripple delete (clips, range or transition)"],
     [K("Ctrl+C / X / V"), "Copy / cut / paste at playhead"], [K("Ctrl+Z / Ctrl+Shift+Z"), "Undo / redo"], [K("Ctrl+A"), "Select all"],
     [K("Ctrl+L"), "Link / unlink selected clips"], [K("Ctrl+T"), "Transitions at the cut under the playhead"],
-    [K("Ctrl+Alt+C / V"), "Copy / paste grade"], ["+ / - / \\", "Zoom in / out / fit"], [K("Ctrl+wheel"), "Zoom the timeline"],
+    [K("Ctrl+Alt+C / V"), "Copy / paste grade"], ["+ / - / \\", "Zoom in / out / fit"], [K("Ctrl+wheel") + " / pinch", "Zoom the timeline"], ["Two fingers", "Scroll the timeline (trackpad)"],
     ["Middle-drag", "Pan the timeline"], ["Alt+drag clip edge", "Trim one side of a linked clip"], [K("Ctrl+E / Ctrl+I"), "Export / import"], [K("Ctrl+S"), "Save now"],
     ["Shift+click (Blade)", "Cut every track at that point"], ["Shift-drag a wheel", "Fine colour adjustment"],
   ];
@@ -758,6 +850,9 @@ function onKey(e) {
   const pb = app.playback;
   const handled = () => { e.preventDefault(); e.stopPropagation(); };
   if (ctrl && key.toLowerCase() === "s") { handled(); saveNow(); return; }
+  if (ctrl && !e.altKey && (key === "=" || key === "+")) { handled(); stepSize(1); return; }
+  if (ctrl && !e.altKey && (key === "-" || key === "_")) { handled(); stepSize(-1); return; }
+  if (ctrl && !e.altKey && key === "0") { handled(); stepSize(0); return; }
   if (state.readOnly) return;
   if (ctrl && !e.altKey && key.toLowerCase() === "z") { handled(); e.shiftKey ? M.redo() : M.undo(); return; }
   if (ctrl && key.toLowerCase() === "y") { handled(); M.redo(); return; }
@@ -774,8 +869,8 @@ function onKey(e) {
   if (ctrl && key.toLowerCase() === "e") { handled(); openExportDialog(app); return; }
   if (ctrl && key.toLowerCase() === "i") { handled(); app.bin.fileInput.click(); return; }
   if (ctrl) return;
-  if (e.shiftKey && !e.altKey && ["Digit4", "Digit6", "Digit7", "Digit8"].includes(e.code)) { handled(); app.setPage({ Digit4: "edit", Digit6: "colour", Digit7: "audio", Digit8: "compress" }[e.code]); return; }
-  if (document.body.dataset.page === "compress") return;   // the timeline's keys don't reach past the Compress page
+  if (e.shiftKey && !e.altKey && ["Digit4", "Digit5", "Digit6", "Digit7", "Digit8"].includes(e.code)) { handled(); app.setPage({ Digit4: "edit", Digit5: "generate", Digit6: "colour", Digit7: "audio", Digit8: "compress" }[e.code]); return; }
+  if (document.body.dataset.page === "compress" || document.body.dataset.page === "generate") return;   // the timeline's keys don't reach past the Compress page
   if (e.altKey && key.toLowerCase() === "x") { handled(); clearInOut(); return; }
   switch (key) {
     case " ": handled(); pb.toggle(); break;
@@ -832,6 +927,7 @@ function zoomToSlider(pps) { return Math.round(Math.log2(Math.max(1, pps)) / ZOO
 
 // ------------------------------------------------------------------ boot
 async function main() {
+  applyUi();          // interface size, density and help text first: the panels' sizes depend on them
   app.status = await api("api/status").catch(() => ({}));
   try { app.renderer = new Renderer($("previewCanvas")); }
   catch (e) { $("viewerMsg").textContent = `Preview unavailable: ${e.message}`; throw e; }
@@ -870,25 +966,28 @@ async function main() {
   app.captions = new CaptionsPanel(app);
   app.compress = new CompressPage(app);
   $("workspace").after(app.compress.node);
+  app.genPage = new GeneratePage(app);
+  $("workspace").after(app.genPage.node);
   app.docks = new Docks([
     { id: "media", title: "Media", node: app.bin.node, dock: "left" },
-    { id: "transitions", title: "Transitions", node: app.transitions.node, dock: "left" },
-    { id: "effects", title: "Effects", node: app.effects.node, dock: "left" },
+    { id: "effects", title: "Effects", short: "FX", node: app.effects.node, dock: "left" },
+    { id: "transitions", title: "Transitions", short: "Trans", node: app.transitions.node, dock: "left" },
     { id: "inspector", title: "Inspector", node: app.inspector.node, dock: "right" },
     { id: "colour", title: "Colour", node: app.colour.node, dock: "right" },
     { id: "scopes", title: "Scopes", node: app.scopes.node, dock: "right", onShow: () => { app.scopes.visible = true; app.scopes.update(true); }, onHide: () => { app.scopes.visible = false; } },
     { id: "mixer", title: "Mixer", node: app.mixer.node, dock: "bottom", onShow: () => { app.mixer.visible = true; }, onHide: () => { app.mixer.visible = false; } },
-    { id: "markers", title: "Markers", node: app.markers.node, dock: "left" },
-    { id: "captions", title: "Captions", node: app.captions.node, dock: "left", onShow: () => app.captions.render() },
+    { id: "markers", title: "Markers", short: "Marks", node: app.markers.node, dock: "left" },
+    { id: "captions", title: "Captions", short: "Subs", node: app.captions.node, dock: "left", onShow: () => app.captions.render() },
     { id: "shots", title: "Shots", node: app.shots.node, dock: "hidden", onShow: () => app.shots.render() },
     { id: "spectrum", title: "Analyser", node: app.spectrum.node, dock: "hidden", onShow: () => { app.spectrum.visible = true; }, onHide: () => { app.spectrum.visible = false; } },
   ]);
   // pages: Edit / Colour / Audio, each with its own panel layout (Resolve style); the project, viewer and playback stay
   app.setPage = (page) => {
-    if (!["edit", "colour", "audio", "compress"].includes(page)) page = "edit";
+    if (!["edit", "colour", "audio", "compress", "generate"].includes(page)) page = "edit";
     document.body.dataset.page = page;
-    if (page === "compress") app.playback.pause();       // its own page: the editor's panels keep their layout
+    if (page === "compress" || page === "generate") app.playback.pause();       // its own page: the editor's panels keep their layout
     else app.docks.setPage(page);
+    syncLayoutLabel();
     document.querySelectorAll(".page-btn").forEach(b => b.classList.toggle("active", b.dataset.page === page));
     try { localStorage.setItem("ve_page", page); } catch (_) { /* storage blocked */ }
     bus.emit("page", page);
@@ -902,10 +1001,20 @@ async function main() {
     requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
   };
   document.querySelectorAll(".page-btn").forEach(b => b.addEventListener("click", () => app.setPage(b.dataset.page)));
-  app.docks.onTabMenu = (x, y, id) => showMenu(x, y, [{ head: "Move panel (or drag it)" },
-    ...app.docks.places().filter(([d]) => d !== app.docks.layout.placement[id])
-      .map(([d]) => ({ label: d === "hidden" ? "Hide" : `To ${PLACE_NAMES[d].replace(/^./, c => c.toLowerCase())}`, action: () => app.docks.place(id, d) })),
-    "-", { label: "Reset this page's layout", action: () => app.docks.reset() }]);
+  app.docks.onPanelMenu = (x, y, items) => showMenu(x, y, items);
+  app.docks.onPanelsMenu = (x, y) => showMenu(x, y, app.docks.menuItems());
+  app.docks.onSaved = syncLayoutLabel;
+  syncLayoutLabel();
+  $("btnLayout").onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); showMenu(r.left, r.bottom + 2, layoutItems()); };
+  $("btnUi").onclick = (e) => openUiPopover(e.currentTarget);
+  const syncUiLabel = () => { $("uiSize").textContent = `${Math.round(uiSettings().size * 100)}%`; };
+  onUiChange(() => { syncUiLabel(); app.playback.layout(); app.timeline?.resize?.(); });
+  syncUiLabel();
+  app.popout = new ViewerPopout(app);
+  $("btnPopout").onclick = () => app.popout.toggle();
+  bus.on("popout", (on) => { $("btnPopout").classList.toggle("active", on); $("btnPopout").title = on ? "Bring the viewer back from its window" : "Pop the viewer out into its own window (for a second monitor)"; });
+  app.statusbar = new StatusBar(app, $("statusbar"));
+  watchHelp(document.body);
   app.timeline = new Timeline({
     canvas: $("tlCanvas"), wrap: $("tlCanvasWrap"), headers: $("trackHeaders"), headersInner: $("trackHeadersInner"),
     scrollbar: $("tlScrollbar"), scrollInner: $("tlScrollInner"), playback: app.playback,
@@ -929,7 +1038,8 @@ async function main() {
   document.querySelectorAll(".tool").forEach(b => b.addEventListener("click", () => setTool(b.dataset.tool)));
   $("tlSelect").onchange = (e) => openTimeline(e.target.value);
   $("btnTlMenu").onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); timelineMenu(r.left, r.bottom + 2); };
-  for (const ev of ["project", "change"]) bus.on(ev, () => syncTimelines());
+  for (const ev of ["project", "change"]) bus.on(ev, () => { syncTimelines(); syncProjectInfo(); });
+  bus.on("settings", syncProjectInfo);
   bus.on("edit-block", (id) => { const c = M.getClip(id); if (c?.block) blockDialog(app, { block: c }); });
   $("tglSnap").onclick = toggleSnap;
   $("tglMagnetic").onclick = toggleMagnetic;
@@ -939,8 +1049,9 @@ async function main() {
   $("btnRedo").onclick = M.redo;
   $("btnExport").onclick = () => openExportDialog(app);
   $("projectTitle").onclick = renameProject;
-  $("btnAddVideoTrack").onclick = () => M.edit("Add track", () => M.addTrack("video"));
-  $("btnAddAudioTrack").onclick = () => M.edit("Add track", () => M.addTrack("audio"));
+  $("btnAddTrack").onclick = (e) => { const r = e.currentTarget.getBoundingClientRect(); showMenu(r.left, r.bottom + 2, [
+    { label: "Video track", action: () => M.edit("Add track", () => M.addTrack("video")) },
+    { label: "Audio track", action: () => M.edit("Add track", () => M.addTrack("audio")) }]); };
   $("btnZoomIn").onclick = () => app.timeline.setZoom(app.timeline.pps * 1.4);
   $("btnZoomOut").onclick = () => app.timeline.setZoom(app.timeline.pps / 1.4);
   $("btnZoomFit").onclick = () => app.timeline.zoomToFit();
@@ -1052,6 +1163,7 @@ async function main() {
   let page = "edit";
   try { page = localStorage.getItem("ve_page") || "edit"; } catch (_) { /* storage blocked */ }
   app.setPage(page);
+  startInbox(app);
   window.veReady = true;
 }
 

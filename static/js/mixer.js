@@ -2,7 +2,7 @@
 // loudness meter, and an EQ / compressor editor for the strip whose FX button was clicked.
 import * as M from "./model.js";
 import { P, bus } from "./model.js";
-import { el, clamp } from "./util.js";
+import { el, clamp, dpr as DPR } from "./util.js";
 
 const fmtLufs = (v) => (v === null || v === undefined || !isFinite(v) || v < -70 ? "–" : v.toFixed(1));   // below -70 is silence
 
@@ -94,7 +94,7 @@ export class MixerPanel {
       const now = performance.now();
       peaks.l = Math.max(lv.l, peaks.l - 1.2); peaks.r = Math.max(lv.r, peaks.r - 1.2);
       if (lv.l > peaks.hl || lv.r > peaks.hr || now - peaks.ht > 1500) { peaks.hl = Math.max(lv.l, now - peaks.ht > 1500 ? -90 : peaks.hl); peaks.hr = Math.max(lv.r, now - peaks.ht > 1500 ? -90 : peaks.hr); peaks.ht = now; }
-      const w = Math.max(10, Math.round(meter.clientWidth * devicePixelRatio)), h = Math.max(20, Math.round(meter.clientHeight * devicePixelRatio));
+      const w = Math.max(10, Math.round(meter.clientWidth * DPR())), h = Math.max(20, Math.round(meter.clientHeight * DPR()));
       if (meter.width !== w || meter.height !== h) { meter.width = w; meter.height = h; }
       const ctx = meter.getContext("2d");
       ctx.fillStyle = "#08090b"; ctx.fillRect(0, 0, w, h);
@@ -110,7 +110,7 @@ export class MixerPanel {
         ctx.fillRect(x, y, bw, h - y);
         const hy = toY(i ? peaks.hr : peaks.hl);
         ctx.fillStyle = (i ? peaks.hr : peaks.hl) > -0.1 ? "#ff4d4d" : "#ddd";
-        ctx.fillRect(x, hy, bw, 2 * devicePixelRatio);
+        ctx.fillRect(x, hy, bw, 2 * DPR());
       });
       if (comp.on) {   // compressor gain reduction, drawn down from the top
         const gr = Math.min(0, this.app.playback.reduction(id) || 0);

@@ -1,7 +1,7 @@
 // Media bin panel: import (upload or browse WanGP output folders), thumbnails, processing status, drag to timeline.
 import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
-import { api, el, toast, modal, shortTime, fmtBytes, showMenu } from "./util.js";
+import { api, el, toast, modal, shortTime, fmtBytes, showMenu, toLocal } from "./util.js";
 import { SourceViewer, clearMediaMarks } from "./sourceviewer.js";
 
 export class MediaBin {
@@ -87,7 +87,7 @@ export class MediaBin {
         document.body.append(label);
         document.body.classList.add("dragging-media");
       }
-      label.style.left = `${ev.clientX + 12}px`; label.style.top = `${ev.clientY + 10}px`;
+      label.style.left = `${toLocal(ev.clientX) + 12}px`; label.style.top = `${toLocal(ev.clientY) + 10}px`;
       const over = tl && tl.previewMedia(item, ev.clientX, ev.clientY);
       label.classList.toggle("over", !!over);
     };

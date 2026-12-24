@@ -590,6 +590,57 @@ def refmods_root():
     return os.path.join(os.getcwd(), *REFMODS_REL)   # WanGP runs from its install folder
 
 
+def refmod_rows(settings):
+    """The RefMod rows in settings (Refmods Studio's custom setting: {"rows": [{mod, strength, ...}]}, often as JSON)."""
+    blob = ((settings or {}).get("custom_settings") or {}).get(REFMOD_SETTING)
+    if not blob:
+        return []
+    try:
+        state = json.loads(blob) if isinstance(blob, str) else blob
+    except Exception:
+        return []
+    rows = state.get("rows") if isinstance(state, dict) else None
+    return [r for r in rows if isinstance(r, dict) and r.get("mod")] if isinstance(rows, list) else []
+
+
+def armed_refmods(settings):
+    """The names of the RefMods switched on in settings, for the generate page."""
+    out = []
+    for r in refmod_rows(settings):
+        try:
+            on = r.get("on", True) is not False and float(r.get("strength", 1.0)) > 0
+        except (TypeError, ValueError):
+            on = False
+        if on:
+            out.append(str(r["mod"]).replace("\\", "/").split("/")[-1])
+    return out
+
+
+def refmod_options(settings):
+    """The panel-wide options in settings' RefMod value (everything but its rows)."""
+    blob = ((settings or {}).get("custom_settings") or {}).get(REFMOD_SETTING)
+    try:
+        state = json.loads(blob) if isinstance(blob, str) else blob
+    except Exception:
+        return {}
+    return {k: v for k, v in state.items() if k != "rows"} if isinstance(state, dict) else {}
+
+
+def apply_refmod_pick(settings, rows, options=None, defaults=None):
+    """The editor's own RefMod choice (rows as Refmods Studio writes them; [] for none) in place of the settings'.
+    The panel-wide options come from options (sent from Studio with the rows), else the settings' own, over Studio's
+    defaults for new picks."""
+    if rows is None:
+        return settings
+    base = {**(defaults or {}), **refmod_options(settings), **(options or {})}
+    settings = dict(settings)
+    custom = {k: v for k, v in (settings.get("custom_settings") or {}).items() if k != REFMOD_SETTING}
+    if rows:
+        custom[REFMOD_SETTING] = json.dumps({**base, "rows": rows})
+    settings["custom_settings"] = custom
+    return settings
+
+
 def relink_refmods(settings, root=None):
     """RefMods saved in a clip's settings are named by their path inside the RefMod folder. If a mod has been moved
     into a subfolder since the clip was made, find it by file name and point the task at its new place.
@@ -737,7 +788,8 @@ class RegenService:
         h3 = self.host.h3_status() if hasattr(self.host, "h3_status") else {"installed": False}
         return {"available": ok, "reason": reason, "h3": h3,
                 "current": {"modelType": current.get("model_type"), "name": self.host.model_name(current.get("model_type")),
-                            "capturedAt": current.get("_captured_at")} if current else None}
+                            "capturedAt": current.get("_captured_at")} if current else None,
+                "presets": self.presets.list() if getattr(self, "presets", None) is not None else []}
 
     DRIFT_KEYS = [("model_type", "Model"), ("num_inference_steps", "Steps"), ("guidance_phases", "Phases"), ("guidance_scale", "Guidance"),
                   ("guidance2_scale", "Guidance (phase 2)"), ("flow_shift", "Shift"), ("sample_solver", "Sampler"), ("custom_sigmas", "Sigmas"),
@@ -782,7 +834,15 @@ class RegenService:
             out[mid] = diffs
         return out
 
-    def _settings_for(self, item, use_current):
+    def _settings_for(self, item, use_current, preset=None):
+        if preset:
+            presets = getattr(self, "presets", None)
+            if presets is None:
+                raise ValueError("Presets aren't available")
+            try:
+                return presets.settings(preset)
+            except (OSError, ValueError, KeyError):
+                raise ValueError("That preset is gone: pick another one, or the current Media Generator settings")
         if use_current:
             current = self.host.current_settings()
             if not current:
@@ -964,7 +1024,7 @@ class RegenService:
         item = self._item(req.get("mediaId"))
         a, b = sorted(float(x) for x in req.get("range"))
         meta = self._meta(item) or {}
-        settings = self._settings_for(item, bool(req.get("useCurrent")))
+        settings = apply_refmod_pick(self._settings_for(item, bool(req.get("useCurrent")), req.get("preset")), req.get("refmods"), req.get("refmodOptions"), req.get("refmodDefaults"))
         settings, refmods = relink_refmods(settings)
         model_type = settings.get("model_type")
         model_def = self.host.model_def(model_type) or {}
@@ -974,7 +1034,7 @@ class RegenService:
         prompt, shots = shot_prompt(meta.get("prompt") or settings.get("prompt") or "", prompt_fps, a, b, meta.get("sliding_window_overlap") or 0)
         return {"model": {"type": model_type, "name": self.host.model_name(model_type)}, "capabilities": caps,
                 "originalSeed": meta.get("seed"), "prompt": prompt, "shots": shots, "range": [a, b], "sourceFps": source_fps,
-                "minSeconds": caps["framesMinimum"] / caps["fps"], "refmods": refmods, "refs": self._public_refs(settings), "audioInputs": self._public_audio(settings)}
+                "minSeconds": caps["framesMinimum"] / caps["fps"], "refmods": refmods, "refmodsArmed": armed_refmods(settings), "refmodRows": refmod_rows(settings), "refs": self._public_refs(settings), "audioInputs": self._public_audio(settings)}
 
     def _item(self, media_id):
         item = self.registry.get(media_id)
@@ -992,7 +1052,7 @@ class RegenService:
         item = self._item(req.get("mediaId"))
         a, b = sorted(float(x) for x in req.get("range"))
         meta = self._meta(item) or {}
-        settings = self._settings_for(item, bool(req.get("useCurrent")))
+        settings = apply_refmod_pick(self._settings_for(item, bool(req.get("useCurrent")), req.get("preset")), req.get("refmods"), req.get("refmodOptions"), req.get("refmodDefaults"))
         settings, _ = relink_refmods(settings)
         model_type = settings.get("model_type")
         model_def = self.host.model_def(model_type) or {}
@@ -1353,7 +1413,8 @@ class RegenService:
         meta = (self._meta(source) if source else None) or {}
         # base_settings: without the source's own control video, mask and their letters (a clip made by a masked join
         # carries GVA, which would otherwise read as "uses a control video" and turn the next join's mask off)
-        settings = base_settings(self._settings_for(source, bool(req.get("useCurrent")) or source is None))
+        settings = base_settings(self._settings_for(source, bool(req.get("useCurrent")) or source is None, req.get("preset")))
+        settings = apply_refmod_pick(settings, req.get("refmods"), req.get("refmodOptions"), req.get("refmodDefaults"))
         settings, refmods = relink_refmods(settings)
         model_type = settings.get("model_type")
         model_def = self.host.model_def(model_type) or {}
@@ -1449,7 +1510,7 @@ class RegenService:
                                                           "trimTail": sum(p.get("trim", p["inRun"]) for p in pins if p["place"] == "after") / gen_fps,
                                                           "note": step_note},
                 "windows": sliding["count"], "windowFrames": sliding["window"],
-                "originalSeed": meta.get("seed"), "prompt": prompt, "shots": shots, "refmods": refmods, "speech": speech, "joinCut": join_cut,
+                "originalSeed": meta.get("seed"), "prompt": prompt, "shots": shots, "refmods": refmods, "refmodsArmed": armed_refmods(settings), "refmodRows": refmod_rows(settings), "speech": speech, "joinCut": join_cut,
                 "refs": self._public_refs(settings), "audioInputs": self._public_audio(settings),
                 "available": ok, "reason": reason, "h3": self.host.h3_status() if hasattr(self.host, "h3_status") else {"installed": False}}
         return info, settings, model_def
@@ -1494,7 +1555,7 @@ class RegenService:
         info = {"mode": mode, "model": {"type": settings.get("model_type"), "name": self.host.model_name(settings.get("model_type"))}, "capabilities": caps,
                 "fps": gen_fps, "pins": [], "native": native, "lengths": lengths,
                 "windows": sliding["count"], "windowFrames": sliding["window"],
-                "originalSeed": meta.get("seed"), "prompt": prompt, "shots": shots, "refmods": refmods, "speech": None, "joinCut": join_cut,
+                "originalSeed": meta.get("seed"), "prompt": prompt, "shots": shots, "refmods": refmods, "refmodsArmed": armed_refmods(settings), "refmodRows": refmod_rows(settings), "speech": None, "joinCut": join_cut,
                 "refs": self._public_refs(settings), "audioInputs": self._public_audio(settings),
                 "available": ok, "reason": reason, "h3": self.host.h3_status() if hasattr(self.host, "h3_status") else {"installed": False}}
         return info, settings, model_def

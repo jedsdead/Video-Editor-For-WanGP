@@ -2,7 +2,7 @@
 // (Shift snaps to 15°), and in crop mode the edge handles crop. Clicking a layer in the viewer selects its clip.
 import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
-import { clamp, el } from "./util.js";
+import { clamp, el, uiZoom, localPoint, dpr as DPR } from "./util.js";
 
 const HANDLE = 5, KNOB = 26;
 
@@ -58,10 +58,12 @@ export class TransformOverlay {
 
   position() {
     const preview = this.app.renderer.canvas;
-    const sr = this.stage.getBoundingClientRect(), pr = preview.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
+    // (in page pixels: the page can be zoomed by Interface size)
+    const z = uiZoom(), sr = this.stage.getBoundingClientRect(), ps = preview.getBoundingClientRect();
+    const pr = { left: ps.left / z, top: ps.top / z, width: ps.width / z, height: ps.height / z };
+    const dpr = DPR();
     // inside a scrolled (zoomed) viewer the overlay scrolls with the frame
-    Object.assign(this.canvas.style, { left: `${pr.left - sr.left + this.stage.scrollLeft}px`, top: `${pr.top - sr.top + this.stage.scrollTop}px`, width: `${pr.width}px`, height: `${pr.height}px` });
+    Object.assign(this.canvas.style, { left: `${pr.left - sr.left / z + this.stage.scrollLeft}px`, top: `${pr.top - sr.top / z + this.stage.scrollTop}px`, width: `${pr.width}px`, height: `${pr.height}px` });
     const w = Math.round(pr.width * dpr), h = Math.round(pr.height * dpr);
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
     return dpr;
@@ -125,7 +127,7 @@ export class TransformOverlay {
     }
   }
 
-  local(e) { const r = this.canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  local(e) { const p = localPoint(e, this.canvas); return [p.x, p.y]; }
   inside(g, x, y) {
     const c = Math.cos(-g.rot), s = Math.sin(-g.rot);
     const dx = x - g.center[0], dy = y - g.center[1];

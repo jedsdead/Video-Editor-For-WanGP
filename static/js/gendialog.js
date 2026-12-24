@@ -7,6 +7,8 @@ import { state, P, bus } from "./model.js";
 import { api, el, modal, toast, clamp, debounce, timecode } from "./util.js";
 import { ensureGenSettings, genLabel, genOutput } from "./finalrender.js";
 import { ImagePick, RefsField, AudioRefsField } from "./imagepick.js";
+import { SettingsSource } from "./genpresets.js";
+import { RefModsField } from "./refmodspick.js";
 
 const PREFS = "ve_gen_prefs";
 const loadPrefs = () => { try { return JSON.parse(localStorage.getItem(PREFS) || "{}"); } catch (_) { return {}; } };
@@ -102,8 +104,15 @@ const startSource = (clip) => Math.min(clip.in, clip.out);
 // preset: {prompt, seconds, blockId, auto} — a block to generate: its prompt and length, and with auto the dialog
 // queues itself once it's ready without being shown (it's shown instead if something needs looking at). With auto
 // the returned promise gives the job id, or null when it didn't queue.
-export async function openGenerate(app, mode, where, preset = {}) {
+// opts.page: the Generate page to lay the controls out in (instead of a dialog). Interactive generations open there
+// unless opts.dialog; block runs (preset.auto) keep to the hidden dialog.
+export async function openGenerate(app, mode, where, preset = {}, opts = {}) {
   if (!P()) return null;
+  if (!opts.page && !opts.dialog && !preset.auto && app.genPage) {
+    const ok = sides(mode, where);
+    if (ok.reason) { toast(ok.reason, "warn"); return null; }
+    return app.genPage.open(mode, where, preset);
+  }
   const s = sides(mode, where);
   if (s.reason) { toast(s.reason, "warn"); return null; }
   const problem = pinProblem(s.left) || pinProblem(s.right);
@@ -184,9 +193,10 @@ export async function openGenerate(app, mode, where, preset = {}) {
   sliding.addEventListener("change", () => { slidingTouched = true; syncSliding(); prepare(); });
   syncSliding();
   const joinMatch = el("input", { type: "checkbox", checked: (prefs.joinMatch ?? prefs.levelLock) !== false });
-  const srcClip = radio("g_src", "clip", fresh ? (settingsItem ? `The same settings as “${s.near.name}”` : "A neighbouring clip's settings (none here)") : settingsItem ? "The clip's settings" : "The clip's settings (not a WanGP clip)", !!settingsItem && !prefs.useCurrent, { disabled: !settingsItem });
-  const srcCurrent = radio("g_src", "current", status.current ? `Current Media Generator settings (${status.current.name})` : "Current Media Generator settings (open the Video Generator tab first)",
-    !settingsItem || !!prefs.useCurrent || fresh, { disabled: !status.current });
+  // where the settings come from: the clip's own, the Media Generator's now, or a preset (remembered across windows)
+  const source = new SettingsSource({ status, clipLabel: settingsItem ? (fresh ? `The same settings as “${s.near.name}”` : "The clip's settings") : null,
+    clipDefault: !fresh && !prefs.useCurrent, onChange: () => prepare() });
+  const useClip = () => source.value.clip && !!settingsItem;
   const modelNote = el("div.dim.small");
   const sizeSel = el("select", {}, el("option", { value: "project" }, `Project size: ${genLabel(gen)}`), el("option", { value: "clip" }, "The settings' own size"));
   sizeSel.value = gen && prefs.size !== "clip" ? "project" : "clip";
@@ -210,8 +220,16 @@ export async function openGenerate(app, mode, where, preset = {}) {
   if (preset.endImage && endPick) endPick.setRef(preset.endImage);
   const imagesNoteEl = el("div.dim.small");
   // reference images (WanGP's image_refs): the settings' own, or a list made here
-  const refsField = new RefsField(app);
-  const audioField = new AudioRefsField(app);
+  const refsField = new RefsField(app, { onChange: () => refresh() });
+  const audioField = new AudioRefsField(app, { onChange: () => refresh() });
+  // RefMods: the settings' own until changed here; a block's (sent from Refmods Studio) or the ones Studio armed replace them
+  const refmodsField = new RefModsField(app, { onChange: () => prepare() });
+  const armed = preset.refmods ?? app.armedRefmods ?? null;
+  if (armed) refmodsField.setRows(armed, preset.refmods ? preset.refmodOptions : app.armedRefmodOptions);
+  // a block's own reference pictures and voice samples (sent with it from Refmods Studio's Prompt Builder)
+  if (preset.refs?.length) { refsField.items = preset.refs.map(r => ({ ...r })); refsField.edited = true; refsField.render(); }
+  if (preset.audio?.length) { audioField.items = preset.audio.map(a => ({ ...a })); audioField.mode = "reference"; audioField.edited = true; audioField.render(); }
+  let refmodsRow = null;
   let audioRow = null;
   let refsRow = null;
   const imagesNote = () => {
@@ -223,12 +241,99 @@ export async function openGenerate(app, mode, where, preset = {}) {
     if (using) lines.push("The images count as the generation's own pictures in the prompt: the start image is <Picture 1> and the end image comes next; RefMod pictures move up after them.");
     if (endPick?.value && caps.end && sliding.checked) lines.push("With sliding windows the end image steers every window and the last one lands on it.");
     imagesNoteEl.textContent = lines.join(" ");
+    refresh();
   };
   const imagesField = (startPick || endPick) ? (() => {
     const row = (label, pick) => el("div.imgpick-line", {}, el("span.dim.small", { style: { width: "42px" } }, label), pick.node);
     return el("div", {}, startPick ? row("Start", startPick) : null, endPick ? row("End", endPick) : null, imagesNoteEl);
   })() : null;
   const promptBox = el("textarea.rgprompt", { rows: 10, spellcheck: false });
+  // the Generate page's live parts (the dialog shows the checks too)
+  const stripNode = el("div.gp-strip");
+  const insertRow = el("div.gp-insert");
+  const checksRow = el("div.gp-checks");
+  const sentList = el("div.gp-sent");
+  // the pictures the run sends, in WanGP's numbering: the start image, then the end image, then the reference pictures
+  function pictures() {
+    const caps = info?.capabilities || {};
+    const list = [];
+    if (startPick?.value && caps.start && !startPick.disabled) list.push({ name: "start image", kind: "start" });
+    if (endPick?.value && caps.end && !endPick.disabled) list.push({ name: "end image", kind: "end" });
+    for (const r of refsField.items) list.push({ name: r.name, kind: "ref" });
+    return list;
+  }
+  const audios = () => audioField.mode === "soundtrack" ? [] : (audioField.items || []);
+  const tagsIn = (re) => new Set([...promptBox.value.matchAll(re)].map(x => +x[1]));
+  var built = false;    // (var: refresh can be asked for before the controls below exist)
+  function refresh() { if (!built) return; renderChecks(); renderSent(); renderInsert(); renderStrip(); }
+  function renderChecks() {
+    checksRow.innerHTML = "";
+    if (!info) return;
+    const ok = (t) => el("span.gp-ok", {}, `✓ ${t}`), bad = (t) => el("span.gp-bad", {}, `! ${t}`), note = (t) => el("span.gp-note", {}, t);
+    const pics = pictures(), used = tagsIn(/<Picture\s+(\d+)>/gi), aud = audios(), aused = tagsIn(/<Audio\s+(\d+)>/gi);
+    const mods = info.refmodsArmed || [];
+    const out = [];
+    const over = [...used].filter(n => n > pics.length).sort((a, b) => a - b);
+    // RefMods bring pictures of their own, numbered after these, so a higher number can be one of theirs
+    if (over.length && !mods.length) out.push(bad(`<Picture ${over[0]}> is in the prompt, but ${pics.length ? `only ${pics.length} picture${pics.length > 1 ? "s are" : " is"}` : "no pictures are"} sent`));
+    const unused = pics.map((p, i) => i + 1).filter(n => pics[n - 1].kind === "ref" && !used.has(n));
+    if (unused.length) out.push(bad(`${unused.map(n => `<Picture ${n}>`).join(", ")} (${unused.map(n => pics[n - 1].name).join(", ")}) ${unused.length > 1 ? "aren't" : "isn't"} named in the prompt`));
+    else if (pics.some(p => p.kind === "ref")) out.push(ok("every reference used"));
+    const aover = [...aused].filter(n => n > aud.length);
+    if (aover.length && !mods.length) out.push(bad(`<Audio ${aover[0]}> is in the prompt, but ${aud.length ? `only ${aud.length} audio sample${aud.length > 1 ? "s are" : " is"}` : "no audio samples are"} sent`));
+    const aunused = aud.map((a, i) => i + 1).filter(n => !aused.has(n));
+    if (aunused.length) out.push(bad(`${aunused.map(n => `<Audio ${n}>`).join(", ")} ${aunused.length > 1 ? "aren't" : "isn't"} named in the prompt`));
+    const w = info.windows || 1;
+    out.push(w > 1 ? note(`${w} sliding windows`) : ok(`fits one window (${(info.lengths?.totalSeconds || 0).toFixed(1)} s)`));
+    if (mods.length) out.push(note(`RefMods on: ${mods.join(", ")}`));
+    checksRow.append(...out);
+  }
+  function renderSent() {
+    sentList.innerHTML = "";
+    if (!info) { sentList.append(el("div.dim.small", {}, error.textContent ? "Nothing yet: see the message under the prompt." : "Working it out…")); return; }
+    const row = (k, ...v) => el("div.gp-sentrow", {}, el("span.gp-k", {}, k), el("span.gp-v", {}, ...v));
+    const rows = [row("Model", info.model.name), row("Settings", source.label)];
+    const L = info.lengths || {};
+    const pinned = (place) => (info.pins || []).filter(p => p.place === place && p.kind !== "history").reduce((a, p) => a + p.frames, 0);
+    if (info.native) rows.push(row("Source video", `${s.left?.name || "the clip"}: WanGP continues it (${info.native.overlap} frames overlap)`));
+    if (pinned("before")) rows.push(row("Held before", `${pinned("before")} frames of ${s.left?.name || "the previous clip"}`));
+    if (pinned("after")) rows.push(row("Held after", `${pinned("after")} frames of ${s.right?.name || "the next clip"}`));
+    rows.push(row("Length", `${(L.totalSeconds || 0).toFixed(2)} s, ${(info.windows || 1) > 1 ? `${info.windows} sliding windows` : "one window"}`));
+    pictures().forEach((p, i) => rows.push(row(i ? "" : "Pictures", el("span.gp-tag", {}, `<Picture ${i + 1}>`), ` ${p.name}`)));
+    if (audioField.mode === "soundtrack" && (audioField.items || []).length) rows.push(row("Soundtrack", audioField.items[0].name));
+    audios().forEach((a, i) => rows.push(row(i ? "" : "Audio", el("span.gp-tag.au", {}, `<Audio ${i + 1}>`), ` ${a.name}`)));
+    if ((info.refmodsArmed || []).length) rows.push(row("RefMods", info.refmodsArmed.join(", ")));
+    rows.push(row("Size", sizeSel.selectedOptions[0]?.textContent || ""), row("Seed", seedSel.value === "custom" ? (seedInput.value || "custom") : seedSel.selectedOptions[0]?.textContent || ""));
+    sentList.append(...rows);
+  }
+  function insertText(t) {
+    const a = promptBox.selectionStart ?? promptBox.value.length, b = promptBox.selectionEnd ?? a;
+    promptBox.setRangeText(t, a, b, "end");
+    promptBox.focus();
+    promptBox.dispatchEvent(new Event("input"));
+  }
+  function renderInsert() {
+    insertRow.innerHTML = "";
+    const chip = (label, text, title) => el("button.chip", { title: title || `Insert ${text}`, onmousedown: (e) => e.preventDefault(), onclick: () => insertText(text) }, label);
+    insertRow.append(el("span.dim.small", {}, "Insert"));
+    pictures().forEach((p, i) => insertRow.append(chip(`<Picture ${i + 1}> ${p.name}`, `<Picture ${i + 1}>`)));
+    audios().forEach((a, i) => insertRow.append(chip(`<Audio ${i + 1}> ${a.name}`, `<Audio ${i + 1}>`)));
+    const n = (promptBox.value.match(/\[Shot\s+\d+\]/gi) || []).length + 1;
+    insertRow.append(chip("Shot", `\n[Shot ${n}] `, "Start a new shot (a camera change)"), chip("Dialogue", "<d></d>", "A spoken line: type it between the tags"));
+  }
+  function renderStrip() {
+    stripNode.innerHTML = "";
+    const seg = (cls, label, flex, title) => el(`div.gp-seg.${cls}`, { style: { flex: String(flex) }, title: title || label }, el("span", {}, label));
+    const pinned = (place) => (info?.pins || []).filter(p => p.place === place).reduce((a, p) => a + p.frames, 0);
+    const L = info?.lengths;
+    const newS = L?.newSeconds ?? (parseFloat(seconds.value) || 0);
+    if (s.left) stripNode.append(seg("clip", s.left.name, 3));
+    if (info?.native) stripNode.append(seg("pin", `${info.native.overlap} overlap`, 1));
+    else if (pinned("before")) stripNode.append(seg("pin", `${pinned("before")} pinned`, 1));
+    stripNode.append(seg("new", `${s.replace ? "Replaces " + s.replace.name + " · " : ""}New footage · ${newS.toFixed(1)} s`, 4));
+    if (pinned("after")) stripNode.append(seg("pin", `${pinned("after")} pinned`, 1));
+    if (s.right) stripNode.append(seg("clip", s.right.name, 3));
+  }
   const promptNote = el("div.dim.small");
   // sound switches: applied to the prompt as it's sent (the box keeps what you wrote)
   const soundPrefs = loadPrefs().sound || {};
@@ -244,32 +349,58 @@ export async function openGenerate(app, mode, where, preset = {}) {
     `The editor's H3 add-on isn't active in WanGP${status.h3?.problems?.length ? `: ${status.h3.problems.join("; ")}` : ""}. Restart WanGP after updating the plugin.`);
 
   const field = (label, ...children) => el("div.rgfield", {}, el("label.rglabel", {}, label), el("div.rgctl", {}, ...children));
-  const body = el("div.rgbody", {},
-    el("div", { style: { marginBottom: "8px" } }, what),
-    status.available ? null : el("div.warn", { style: { marginBottom: "8px" } }, status.reason || "Generation is unavailable"),
-    addonNote,
-    fresh ? null : field("Pinned frames", el("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, windowSel, el("span.dim.small", {}, "of each neighbour held as fixed context")),
+  const pinsParts = () => [el("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, windowSel, el("span.dim.small", {}, "of each neighbour held as fixed context")),
       s.left ? modeRow("Leaving a clip", leaveSel) : null, s.right ? modeRow("Arriving at one", arriveSel) : null, s.left || s.right ? modeNote : null,
       pinsBox,
       el("label.rrow", {}, keepCut, el("span", {}, "Keep every frame (no seamless join: the clip's last 4 frames aren't handed to the new footage)")),
       el("label.rrow", {}, carryAudio, el("span", {}, "Carry the pinned audio too")),
       el("label.rrow", {}, joinMatch, el("span", {}, "Join match: correct the new footage's exposure and colour where it meets the clip it joins, fading out over about half a second")),
-      el("label.rrow", {}, crossfade, el("span", {}, "Blend the joins: crossfade across the frames both sides rendered (pinned frames inside the run only)"))),
-    field(fresh ? "Length" : "New footage", el("div", { style: { display: "flex", gap: "6px", alignItems: "center" } }, seconds, el("span.dim", {}, "seconds")), lengthNote, slidingRow),
-    imagesField ? field(fresh ? "Start / end images" : wantStart ? "Start image" : "End image", imagesField) : null,
-    field("Settings", srcClip.row, srcCurrent.row, modelNote),
-    refsRow = field("References", refsField.node),
-    audioRow = field("Audio", audioField.node),
-    field("Size", sizeSel, sizeNote),
-    field("Seed", el("div", { style: { display: "flex", gap: "6px", alignItems: "center" } }, seedSel, seedInput)),
-    field("Prompt", promptBox, promptNote, joinBox),
-    field("Sound", soundRow),
-    error);
+      el("label.rrow", {}, crossfade, el("span", {}, "Blend the joins: crossfade across the frames both sides rendered (pinned frames inside the run only)"))];
+  const lengthParts = () => [el("div", { style: { display: "flex", gap: "6px", alignItems: "center" } }, seconds, el("span.dim", {}, "seconds")), lengthNote, slidingRow];
+  const seedParts = () => [el("div", { style: { display: "flex", gap: "6px", alignItems: "center" } }, seedSel, seedInput)];
+  const imagesLabel = fresh ? "Start / end images" : wantStart ? "Start image" : "End image";
+  const warnings = [status.available ? null : el("div.warn", { style: { marginBottom: "8px" } }, status.reason || "Generation is unavailable"), addonNote];
+  let m, go;
+  if (opts.page) {
+    // the Generate page: what's generated across the top, references on the left, the prompt in the middle, settings
+    // and what gets sent on the right
+    go = el("button.primary.gp-go", { onclick: () => submit() }, "Queue in WanGP");
+    const section = (title, ...children) => el("div.gp-sec", {}, el("div.gp-sech", {}, title), ...children);
+    refsRow = section("Reference pictures", refsField.node);
+    audioRow = section("Voice and audio", audioField.node);
+    m = opts.page.mount({
+      mode, label: MODE_LABEL[mode], what, strip: stripNode,
+      left: [imagesField ? section(imagesLabel, imagesField) : null, refsRow, audioRow, refmodsRow = section("RefMods", refmodsField.node),
+        el("div.dim.small.gp-hint", {}, "Pictures can come from the media bin, the frame at the playhead, a clip's first or last frame, or a file. A voice sample can be any audio clip or a video's sound.")],
+      center: [...warnings, insertRow, promptBox, promptNote, checksRow, joinBox, section("Sound", soundRow), error],
+      right: [section("What gets sent", sentList), section("Settings", source.node, modelNote), section(fresh ? "Length" : "New footage", ...lengthParts()),
+        section("Size", sizeSel, sizeNote), section("Seed", ...seedParts()),
+        fresh ? null : el("details.gp-adv", { open: !!prefs.pageJoinOpen, ontoggle: (e) => savePrefs({ pageJoinOpen: e.target.open }) }, el("summary", {}, "Joins and pinned frames"), ...pinsParts())],
+      go,
+    });
+  } else {
+    const body = el("div.rgbody", {},
+      el("div", { style: { marginBottom: "8px" } }, what),
+      ...warnings,
+      fresh ? null : field("Pinned frames", ...pinsParts()),
+      field(fresh ? "Length" : "New footage", ...lengthParts()),
+      imagesField ? field(imagesLabel, imagesField) : null,
+      field("Settings", source.node, modelNote),
+      refsRow = field("References", refsField.node),
+      audioRow = field("Audio", audioField.node),
+      refmodsRow = field("RefMods", refmodsField.node),
+      field("Size", sizeSel, sizeNote),
+      field("Seed", ...seedParts()),
+      field("Prompt", promptBox, promptNote, checksRow, joinBox),
+      field("Sound", soundRow),
+      error);
+    m = modal({ title: `${MODE_LABEL[mode]}: generate in WanGP`, body, buttons: ["spacer", { label: "Cancel" }, { label: "Queue in WanGP", primary: true, id: "btnGenGo", action: () => { submit(); return false; } }] });
+    m.box.classList.add("wide");
+    go = m.box.querySelector("#btnGenGo");
+  }
   refsRow.hidden = true;   // until the run's model and settings are known
+  refmodsRow.hidden = true;
   audioRow.hidden = true;
-  const m = modal({ title: `${MODE_LABEL[mode]}: generate in WanGP`, body, buttons: ["spacer", { label: "Cancel" }, { label: "Queue in WanGP", primary: true, id: "btnGenGo", action: () => { submit(); return false; } }] });
-  m.box.classList.add("wide");
-  const go = m.box.querySelector("#btnGenGo");
 
   let info = null, promptEdited = false;
   if (preset.prompt) { promptBox.value = preset.prompt; promptEdited = true; }
@@ -306,6 +437,7 @@ export async function openGenerate(app, mode, where, preset = {}) {
   const joinCheckSoon = debounce(joinCheck, 250);
   promptBox.addEventListener("input", () => {
     promptEdited = true;
+    refresh();
     joinCheckSoon();
     prepareForPrompt();
     if (slidingAllowed && !slidingTouched && /\[\s*\/\s*duration/i.test(promptBox.value) && !sliding.checked) { sliding.checked = true; syncSliding(); }
@@ -321,12 +453,13 @@ export async function openGenerate(app, mode, where, preset = {}) {
     gap: s.gap ? { start: s.gap.start, end: Number.isFinite(s.gap.end) ? s.gap.end : null } : null,
     window: parseInt(windowSel.value, 10), leaveMode: leaveSel.value, arriveMode: arriveSel.value, crossfade: crossfade.checked, joinMatch: joinMatch.checked, newSeconds: clamp(parseFloat(seconds.value) || 3, 0.2, 120), sliding: slidingAllowed && sliding.checked,
     splitWindows: slidingAllowed && sliding.checked && splitWindows.checked, windowJoin: slidingAllowed && sliding.checked && windowJoin.checked,
-    useCurrent: srcCurrent.input.checked, settingsFrom: settingsItem?.id || (s.left || s.right)?.mediaId || null, promptRange,
+    useCurrent: source.value.useCurrent, preset: source.value.preset, settingsFrom: settingsItem?.id || (s.left || s.right)?.mediaId || null, promptRange,
     at: s.at ?? null, targetId: s.target?.id || null,
     gen: sizeSel.value === "project" ? gen : null,
     startImage: startPick && !startPick.disabled ? startPick.value : null,
     endImage: endPick && !endPick.disabled ? endPick.value : null,
     refImages: refsField.value,
+    refmods: refmodsField.value, refmodOptions: refmodsField.options, refmodDefaults: refmodsField.defaults,
     audioRefs: audioField.value,
     // the prompt as typed: its first shot (a camera cut, or not) decides how the join is made
     prompt: promptEdited ? promptBox.value : null,
@@ -371,8 +504,11 @@ export async function openGenerate(app, mode, where, preset = {}) {
       if (!fresh && info.native) lengthNote.textContent = `${windows > 1 ? `${windows} sliding windows` : "One run"} of ${L.totalSeconds.toFixed(2)}s (${L.total} frames, ${info.native.overlap} of them the overlap with the clip): about ${L.newSeconds.toFixed(2)}s new (the prompt's /duration tags can change that).${L.warn ? ` ⚠ ${L.warn}` : ""}`;
       else if (!fresh) lengthNote.textContent = `${windows > 1 ? `${windows} sliding windows` : "One run"} of ${L.totalSeconds.toFixed(2)}s (${L.total} frames): ${motionPin ? "the join frame + " : L.before ? `${(L.before / info.fps).toFixed(2)}s pinned + ` : ""}${L.newSeconds.toFixed(2)}s new${L.after ? ` + ${(L.after / info.fps).toFixed(2)}s pinned` : ""}. ${L.note}`;
       modelNote.textContent = `Model: ${info.model.name}`;
-      refsField.setSource(info.refs, srcCurrent.input.checked || !(settingsItem || s.left || s.right) ? "the Media Generator" : "the clip's settings");
+      refsField.setSource(info.refs, source.value.preset ? "the preset" : source.value.useCurrent || !(settingsItem || s.left || s.right) ? "the Media Generator" : "the clip's settings");
       refsRow.hidden = !(info.capabilities?.refs || (info.refs || []).length || refsField.edited);
+      refmodsField.setSource(info.refmodRows || []);
+      await refmodsField.ready;
+      refmodsRow.hidden = !(refmodsField.available && /minimax_h3/.test(info.model?.type || "")) && !(info.refmodRows || []).length && !refmodsField.edited;
       // audio references / soundtrack: what the settings bring, or a list made here
       const caps = info.capabilities || {};
       audioField.setCaps({ max: caps.audioRefsMax || 0, soundtrack: !!caps.keepAudio });
@@ -382,7 +518,7 @@ export async function openGenerate(app, mode, where, preset = {}) {
         r.status === "relinked" ? `RefMod '${r.mod}' has moved: using ${r.now}.` : `RefMod '${r.mod}' can't be found, so it will be skipped.`));
       if (!promptEdited) promptBox.value = info.prompt || "";
       if (slidingAllowed && !slidingTouched && /\[\s*\/\s*duration/i.test(promptBox.value) && !sliding.checked) { sliding.checked = true; syncSliding(); }
-      if (fresh) promptNote.textContent = settingsItem && !srcCurrent.input.checked ? `Started from ${s.near.name}'s prompt.` : "Started from the Media Generator's prompt.";
+      if (fresh) promptNote.textContent = useClip() ? `Started from ${s.near.name}'s prompt.` : source.value.preset ? `Started from the preset's prompt.` : "Started from the Media Generator's prompt.";
       else if (motionPin) promptNote.textContent = `Describe the run: it starts on the previous clip's last frame and carries on from its motion${L.after ? `; the last ${(L.after / info.fps).toFixed(2)}s are the next clip's first frames` : ""}. Started from ${promptClip?.name || "the clip"}'s prompt.`;
       else promptNote.textContent = `Describe the whole run, pinned frames included: ${L.before ? `the first ${(L.before / info.fps).toFixed(2)}s are the previous clip's last frames` : ""}${L.before && L.after ? " and " : ""}${L.after ? `the last ${(L.after / info.fps).toFixed(2)}s are the next clip's first frames` : ""}. Started from ${promptClip?.name || "the clip"}'s prompt.`;
       seedSel.options[1].textContent = info.originalSeed != null ? `Same seed as the clip (${info.originalSeed})` : "Same seed as the clip";
@@ -404,6 +540,7 @@ export async function openGenerate(app, mode, where, preset = {}) {
 
   const update = () => {
     seedInput.hidden = seedSel.value !== "custom";
+    refresh();
     const caps = info?.capabilities;
     if (caps) { if (startPick) startPick.disabled = !caps.start; if (endPick) endPick.disabled = !caps.end; }
     imagesNote();
@@ -411,7 +548,7 @@ export async function openGenerate(app, mode, where, preset = {}) {
   };
   sizeSel.addEventListener("change", () => { updateSizeNote(); prepare(); });
   updateSizeNote();
-  for (const c of [windowSel, leaveSel, arriveSel, seconds, keepCut, carryAudio, srcClip.input, srcCurrent.input]) c.addEventListener("change", prepare);
+  for (const c of [windowSel, leaveSel, arriveSel, seconds, keepCut, carryAudio]) c.addEventListener("change", prepare);
   // motion context runs WanGP's sliding windows as its main page does, so the seamless window join doesn't apply
   const nativeRows = () => { joinRow.style.display = s.left && leaveSel.value === "motion" ? "none" : ""; };
   leaveSel.addEventListener("change", nativeRows);
@@ -443,6 +580,8 @@ export async function openGenerate(app, mode, where, preset = {}) {
     }
   }
 
+  built = true;
+  await source.ready;
   update();
   prepare();
   return preset.auto ? autoDone : null;

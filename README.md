@@ -2,7 +2,7 @@
 
 A multi-track video editor that runs as a plugin inside [WanGP](https://github.com/deepbeepmeep/Wan2GP), in its own tab. Cut your generations together, grade them, mix the audio and export, without leaving WanGP.
 
-**Version 4.2.1** · by jedsdeadbaby · MIT licence
+**Version 5.0** · by jedsdeadbaby · MIT licence
 
 ![The Edit page: media bin, viewer, inspector and a multi-track timeline](docs/screenshots/edit.png)
 
@@ -17,6 +17,7 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
 - **Turn a clip off (Shift+E):** it stays on the timeline, dimmed and hatched, but doesn't play or export. **Clip colours** (right-click → Clip colour) tint a clip and its linked sound. **Replace with…** swaps a clip's footage for the media bin's selected item, keeping its place, length, grade, effects and keyframes. **Unlink (Ctrl+L)** detaches a video's sound for good.
 - **Timelines:** a project can hold several timelines (alternate cuts) sharing its media and settings. Switch with the menu at the left of the timeline toolbar; ⋯ makes a new empty one, duplicates the current one, renames or deletes. Switching is undoable. In a range, Del removes it and Shift+Del ripples the rest of the timeline up.
 - Snapping (S), marquee and Ctrl/Shift multi-select, copy and paste, in/out points, and full undo and redo.
+- **Trackpads:** two-finger scrolling moves along the timeline (and up and down its tracks), and pinching zooms around the pointer (Ctrl+scroll with a mouse). Dragging the playhead, a clip, an edge or a range past the left or right edge scrolls the timeline that way, faster the further you go.
 - **Compound clips:** right-click selected clips (on one video track, with their linked audio) → **Make compound clip**. They then act as one clip: they move and trim together, and the compound has its own opacity, transform, fades, colour grade and effects, applied on top of the clips' own. Nothing is re-encoded: double-click to open it and edit, trim, switch takes or regenerate the clips inside, then right-click → **Close compound clip**. **Break apart** puts the clips back as they were.
 - **Markers (Shift+M):** named, coloured markers on the ruler and in a Markers panel. Drag to move, double-click to rename; ↑/↓ and snapping include them.
 - **Shuttle (J/K/L):** play backwards or forwards, pressing again for 2x, 4x and 8x. Audio scrubbing plays a short burst as you drag the playhead or step frames.
@@ -44,7 +45,7 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
   - **Title** (also Shift+T)
   - **Solid colour** and **Gradient** (two colours at any angle)
   - **Adjustment layer:** its colour grade and effects apply to everything on the tracks below it for as long as it lasts, with opacity and fades to mix it in.
-- **Video effects:** Blur, Sharpen, Vignette, Film grain, Black & white, Chroma key (with spill removal), Flip, Pixelate, Chromatic aberration, Letterbox (2.76, 2.39, 2, 1.85, 16:9, 4:3 or 1:1, any bar colour), **Glow** (amount, threshold, radius and tint: light bleeding from the bright parts), **Posterize**, **Invert** and **Scanlines**.
+- **Video effects:** Blur, Sharpen, **Denoise** (smooths noise and grain while keeping edges sharp: strength and radius), Vignette, Film grain, Black & white, Chroma key (with spill removal), Flip, Pixelate, Chromatic aberration, Letterbox (2.76, 2.39, 2, 1.85, 16:9, 4:3 or 1:1, any bar colour), **Glow** (amount, threshold, radius and tint: light bleeding from the bright parts), **Posterize**, **Invert** and **Scanlines**.
 - **Colour looks:** Teal & orange, Day for night, Matrix, Sepia, Bleach bypass, Noir, Warm, Cool, Faded film and Cross process, in the Effects panel and the Colour page's Looks section. A look is an effect on top of the clip's grade (the wheels and curves stay as they are): click one to give it to the selected clips (a clip with a look gets the new one instead), drag it onto a clip, and set its amount (keyframable) in the Inspector. The export applies exactly the same maths as the viewer.
   - Drag an effect onto a clip, or click it to add it to the selected clips.
   - In the Inspector, effects stack in order after the colour grade: switch each on or off, move it up or down, reset or remove it. Every slider keyframes with ◆.
@@ -53,7 +54,7 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
 **Pages**
 - **Full screen editor:** the button at the top right fills the screen with the editor (WanGP's own Full Screen, as Showrunner has; in a browser on its own, the browser's full screen). Click it again to go back.
 - A **scrub bar** under the viewer when the timeline isn't on screen: in the viewer's full screen and on the Colour page. It shows the shots, markers and in / out range; click or drag to move the playhead.
-- Three pages, as in Resolve: **Edit** (Shift+4), **Colour** (Shift+6) and **Audio** (Shift+7), switched with the buttons in the top bar. They share the project, viewer and playback; each page remembers its own panel layout.
+- Pages, as in Resolve: **Edit** (Shift+4), **Generate** (Shift+5, see below), **Colour** (Shift+6), **Audio** (Shift+7) and **Compress** (Shift+8), switched with the buttons in the top bar. They share the project, viewer and playback; each page remembers its own panel layout.
 - **Colour page:** a **Shots** strip of every shot on the timeline in order. Click a shot to grade it (it shows in the viewer), Ctrl/Shift+click to pick several. The wheels, sliders, curves, shot match and LUT sit side by side under it, with the scopes beside the viewer. Right-click a shot to **match the selected shots' colour to it**, copy its grade to them, or reset a grade. The Colour panel still works on the Edit page.
 - **Audio page:** the timeline with a wide mixer beside it, the audio effects in the Effects panel, the Inspector for clip effects, and an **Analyser**: the master spectrum with peak hold, loudness over the last 30 seconds (momentary and short-term LUFS) and a stereo phase and balance meter.
 
@@ -124,7 +125,19 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
 - **Normalise loudness** (right-click → Audio, or Edit menu): sets each selected clip's volume so its own sound reaches -14, -16 or -23 LUFS (peaks kept under -1 dBFS) or a peak of -1 or -3 dBFS. Volume keyframes keep their shape.
 - **Duck under dialogue** (right-click an audio clip → Audio): lowers the selected clips (music, say) while someone speaks on the other audio tracks, with volume keyframes you can adjust: duck amount, fade down before the speech, fade back up after it, and how readily it counts something as speech.
 
+**Generate page** (Shift+5, or the Generate button in the top bar)
+- Every generation from a clip (Extend, Prepend, Bridge, Replace, Fill, Loop, a new shot, a range) opens here, on a page of its own: the clips it joins, the pinned frames and the new footage across the top; start / end images, reference pictures and voice samples on the left; the prompt in the middle; settings and **what gets sent** on the right (model, settings, held frames, length and windows, each picture and audio sample with its `<Picture n>` / `<Audio n>` tag, RefMods, size, seed). **Cancel** or **Queue in WanGP** takes you back to the page you came from.
+- **Insert** buttons above the prompt add the tag of each picture and audio sample being sent, a new `[Shot n]` or a dialogue line, at the cursor.
+- **Prompt checks** as you type: a `<Picture n>` or `<Audio n>` the run doesn't send, references that the prompt never names, whether it fits one window or how many sliding windows it runs, and which RefMods are on.
+- With nothing open, the page offers what the selected clip can be given (Extend, Prepend, Bridge, Replace, Regenerate the marked range), a new shot at the playhead or the end of V1, and **Make a picture**.
+- **Make a picture:** a still from one of WanGP's image models (Flux, Qwen Image, Z-Image…) with the Media Generator's settings or a preset: prompt, reference pictures (for models that edit or compose pictures), size, how many (1 to 4) and seed. It's queued in WanGP; the pictures go to the media bin (and onto the timeline at the playhead if you ask), ready for start / end images and references.
+- **Generation presets** (Edit → Generation presets…, or **Save as preset…** beside the settings): a preset is a copy of the Media Generator's settings: model, steps, guidance, LoRAs, size and the rest (not references, voice samples or RefMods, which are chosen per shot). Every generate window, the Generate page and Fresh take choose where the settings come from: the clip's own, the Media Generator's now, or a preset. The choice is remembered, so picking a preset makes every generation use it whatever the Video Generator tab shows, until you pick something else. Presets can be renamed, updated from the Media Generator and deleted, and are shared by all projects (kept in `video_editor/presets`).
+- **RefMods** (with Refmods Studio installed, for MiniMax H3): the page, the generate dialog and Fresh take show the RefMods the run's settings have (the ones armed in the Media Generator) and let you pick others from your library: **Add a RefMod…** opens it with thumbnails, search and kinds; each mod has a strength and an on / off switch. A choice made here replaces the settings' own for that run (**Put back the settings' RefMods** undoes it). Making mods, packs and the Prompt Builder stay in Refmods Studio; presets never include RefMods.
+- **From Refmods Studio:** its Prompt Builder can send a prompt to the editor as a **block** (a planned shot on V1, at the playhead or the end) with its reference pictures, voice samples and RefMods; generating the block uses them all (they're listed in the block's window). Studio can also arm RefMods on the editor, used by the next generations until cleared on the Generate page. Studio's panel-wide RefMod options come along with the mods. The pictures and samples sent are copied into `video_editor/received`, so Studio can tidy up its own copies. (Needs a Refmods Studio version with the Send to Video Editor button.)
+- **Other models:** new shots work with any WanGP video model (Wan, LTX, Hunyuan…), at that model's own frame steps, and Extend with **WanGP default** with any model that continues a source video. The editor's own joins (masked, Motion + masked, latent pins, join match) and Final render are made for MiniMax H3.
+
 **Regenerate shots**
+- **Regenerate a range:** mark part of a clip with the Range tool (R) or in and out points (I / O), right-click the clip → **Generate → Regenerate … joining the rest**. The editor cuts that part out (with its sound) and opens **Replace** on it, so the new footage joins the frames either side (with masked joins, motion context and join match, as below) and becomes a take of that piece.
 - Right-click a WanGP clip or shot: **Re-generate shot with new seed**, **with same seed**, or **Regenerate / extend shot**, also in the Inspector.
 - **Settings:** the clip's own saved settings, or the Media Generator's current settings (the model and settings in the Video Generator tab when you last switched to the editor).
 - **Prompt:** built for the shot from the original prompt. It keeps the subject definitions and other sections and uses only that shot's text, renumbered as Shot 1 and retimed to start at 00:00. You can edit it before queuing.
@@ -132,7 +145,7 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
 - **Audio:** keep the shot's audio, so dialogue stays identical and the new picture lip-syncs to it, or generate new audio.
 - **Length:** the shot's length (shots shorter than the model's minimum are generated at the minimum and trimmed) or longer. **Extend** continues the shot from its last frames.
 - Regenerations join WanGP's main queue, so they show in its queue and progress bar. Progress shows on the clip and in the Inspector.
-- **Takes:** each result is added as a take on its clip, with the original kept as take 1. Switch takes in the Inspector or the clip menu. A take with new audio switches the linked audio too.
+- **Takes:** each result is added as a take on its clip, with the original kept as take 1. Switch takes from the Inspector's **Takes** chip, its Generation section or the clip menu. A take with new audio switches the linked audio too.
 - The same seed gives a new result, not the original shot, because the prompt and length differ.
 
 **Generate on the timeline (MiniMax H3)**
@@ -178,8 +191,8 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
 - Clips that WanGP generated show their prompt, seed and settings in the Inspector, and after shot detection, each shot's own text.
 
 **Export**
-- H.264, H.265 or ProRes 422 HQ, at any resolution and frame rate. Fast hardware H.264 / H.265 (NVIDIA NVENC, AMD AMF, Intel Quick Sync, VAAPI on Linux, Apple VideoToolbox) is offered when a test encode shows it works on your machine.
-- **Audio only** (WAV, MP3 or AAC) and **still frame** (PNG or JPEG at the playhead).
+- H.264, H.265, AV1, **WebM** (VP9 with Opus sound, for the web) or ProRes 422 HQ, at any resolution and frame rate. Fast hardware H.264 / H.265 (NVIDIA NVENC, AMD AMF, Intel Quick Sync, VAAPI on Linux, Apple VideoToolbox) is offered when a test encode shows it works on your machine.
+- **Animated GIF** (one palette for the whole clip, no sound; 12 and 15 fps and 480p keep it small), **audio only** (WAV, MP3 or AAC) and **still frame** (PNG or JPEG at the playhead).
 - **Loudness normalisation** to -14, -16, -23 or -24 LUFS with a -1 dBFS peak limiter. Every export reports its measured loudness.
 - The whole timeline, in/out points or a range selection.
 - **Export clips on their own:** right-click a clip (or several) → **Export this clip… / Export selected clips…** renders just that clip with its linked sound, effects, grade and transform, over its own length. With several, each can be its own file or they can go together in one.
@@ -188,6 +201,7 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
 - **Self-check:** after every export the file is read back: its length against the timeline, any decoding errors, black stretches longer than a second, and its loudness and true peak, listed in the export dialog.
 - **Disk space:** exports, generations and final renders check there's room first and say how much is needed.
 - **Hand-off to Resolve or Premiere** (File → Export for other editors): **FCP 7 XML** (tracks, cuts, speed and reverse, opacity, volume, dissolves, audio crossfades, markers, clips turned off) or a **CMX 3600 EDL** of V1. Grades, effects, titles and keyframes stay in this editor; the export lists what didn't carry over. Check speed changes after importing.
+- **OpenTimelineIO** (File → Export / Import OpenTimelineIO): an `.otio` of the timeline for Resolve 18.5 or later (File → Import → Timeline) and other editors through OpenTimelineIO's adapters, with speed, reverse, dissolves, markers and clips turned off. **Import** opens an `.otio` (from Resolve or anywhere else) as a new timeline in the open project, its files used where they are, with media timecode taken into account. Each clip also carries all its settings from this editor, so an `.otio` exported here comes back with its grades, effects, keyframes, titles and links intact.
 - **Collect project** (File): a ZIP of the project, every file it uses (from all its timelines) and its LUTs, to move it to another machine. **File → Open collected project…** unpacks one and relinks it.
 
 **Compress page** (Shift+8)
@@ -199,9 +213,15 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
 - A target bigger than a file already is would only make it bigger without looking better: the file's own size (or, for sound, its bitrate) is used instead, and the estimate says so.
 - Before you start, the settings panel estimates the bitrate, the size and the quality to expect for the selected item, and warns when a target is too small for its length. Each finished file shows its size against the target and can be **downloaded**, **added to the media bin** or **copied to a folder**; **Again** makes another version with the current settings.
 
-**Layout**
-- Media, Transitions, Effects, Markers, Inspector, Colour, Scopes and Mixer panels can each be moved to the left, right or bottom dock, onto the **stage** (the area under the viewer on the Colour and Audio pages, where the Shots strip lives), **floated** as a movable, resizable window, or hidden.
-- **Drag a panel** by its tab, its grip on the stage, or a floating window's title bar: the place it will snap to is highlighted (on the stage, a line shows where in the stack it goes), and letting go puts it there. Let go anywhere else to float it; Esc cancels. The **View** menu and a right-click on a tab do the same, and **Reset this page's layout** puts a page back as it started. Each page remembers its own layout.
+**Layout and interface**
+- **One panel system.** Every panel (Media, Effects, Transitions, Markers, Captions, Inspector, Colour, Scopes, Mixer, Shots, Analyser) can sit on the left or right side, in either side's **upper or lower half** (split a side in two and drag the line between them), **beside the timeline**, on the **stage** (under the viewer on the Colour and Audio pages), **floating** in a movable, resizable window, or hidden. Every area has the same header: its tabs and a **⋯** menu to float, split, move or hide the panel.
+- **The rail** down the left edge holds the left side's panels as icons: click one to show it, click the one showing to fold the side away for a bigger viewer, drag an icon to move the panel. **Panels** at its foot lists every panel and where it is.
+- **Drag a panel** by its tab, rail icon, stage grip or floating window's title bar: the place it will go is highlighted (the foot of a side splits it), and letting go puts it there. Anywhere else floats it; Esc cancels.
+- **Layouts:** the **Layout** menu in the top bar has each page's built-in layout and the ones you save under a name (**Save this layout as…**, **Update**, rename, delete), and exports or imports them as a file to take to another computer. Sizes are kept as shares of the window, so a layout fits a laptop and a 4K monitor alike. Each page remembers its own layout.
+- **Interface size** (**Aa** in the top bar, or Ctrl + = / Ctrl + − / Ctrl + 0): the whole editor from 80% to 130%, panels, timeline and text together. **Density:** Compact or Comfortable. **Help text:** written out in the panels, or **On hover**, behind an **(i)** on each section's heading.
+- **Pop out the viewer** (the button beside full screen, or View menu) into its own window for a second monitor: the picture at the project's full resolution with the timecode; Space, J / K / L and the arrows work there, F or a double-click goes full screen.
+- **The status bar** shows every background job, WanGP generations, exports, Compress, Enhance, Stabilise, transcription and Collect, with its progress, and the GPU's memory. Click it for the list: stop a job, or find a generation's clip on the timeline.
+- **The Inspector** opens with the selected clip's picture, name (click to rename) and place, and its actions as chips: Extend, Prepend, Replace, Bridge, Fresh take, Reroll, Enhance and Takes. Its track, times and source range are under **Details**.
 
 ## Screenshots
 
@@ -230,6 +250,11 @@ The clips in these pictures are abstract test patterns made for the screenshots.
 4. A **Video Editor** tab appears.
 
 There's nothing extra to install, because the plugin uses the FFmpeg, PyTorch and FastAPI that come with WanGP. Optical-flow speed changes use the RIFE model that WanGP downloads the first time you use RIFE temporal upsampling.
+
+**Working with WanGP's pages**
+- **Send to the Video Generator** (right-click a video clip, or Edit → Send the frame at the playhead): the clip's first or last frame as the Media Generator's **start image** or **end image**, the frame at the playhead (as it looks in the viewer: every track, graded) as a start, end or **injected frame** (at a frame number you choose, counted from the in point; for models with Inject Frames, such as H3), or the clip itself, trimmed and graded with its sound, as the **source video** WanGP continues. WanGP's form is filled in and its tab opens; only what the current model takes is offered. Frames and clips are saved in `video_editor/sent` in WanGP's outputs.
+- **Right-click on WanGP's pages:** any picture or video WanGP shows (its gallery, other plugins' pages) gets **Video Editor: add to the media bin** and **add to the timeline**. It joins the shared right-click menu that saintorphan's plugins (ImageSuite, Replicant...) use, so with those installed there's one menu; Shift + right-click keeps the browser's own menu.
+- **For plugin authors:** other plugins can hand files to the editor with `import video_editor_inbox; video_editor_inbox.enqueue(paths, place="bin")` (or `place="timeline"`), a planned shot with `video_editor_inbox.send_block(prompt, seconds=None, name=None, refmods=rows, references=[pictures], audio=[samples])`, and RefMods with `video_editor_inbox.send_refmods(rows)` (rows as in Refmods Studio's `h3_refmod_state`), or with no import at all by appending paths to `state["video_editor_inbox"]` (picked up when the editor's tab opens). Files are used where they are.
 
 ## Using it
 
@@ -260,6 +285,7 @@ Projects save automatically. **Help → Keyboard shortcuts** lists every key.
 | Ctrl+Alt+C / V | Copy / paste a grade |
 | Shift+M / Shift+F / Shift+R / Shift+T | Marker / freeze frame / reverse / title |
 | C | Crop handles on the viewer |
+| Ctrl+= / Ctrl+− / Ctrl+0 | Interface size up / down / 100% |
 | Ctrl+E | Export |
 
 ## Where files go

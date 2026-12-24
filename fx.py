@@ -12,6 +12,7 @@ GENERATOR_KINDS = ("title", "solid", "gradient", "adjust")
 DEFAULTS = {
     "blur": {"amount": 20},
     "sharpen": {"amount": 60},
+    "denoise": {"strength": 40, "radius": 2.5},
     "vignette": {"amount": 50, "size": 50, "softness": 50},
     "grain": {"amount": 25, "size": 1.5},
     "bw": {"amount": 100},
@@ -225,6 +226,22 @@ class Effects:
             blur = (self.sample(img, u + dx, v) + self.sample(img, u - dx, v) + self.sample(img, u, v + dy) + self.sample(img, u, v - dy)) * 0.25
             s = rgb + amount * (rgb - blur[:3])
             return torch.cat([torch.minimum(s.clamp(min=0.0), a), a], 0)
+        if kind == "denoise":       # effects.js uType 19: bilateral 5x5
+            strength = max(0.0, min(100.0, num("strength")))
+            if strength <= 0:
+                return img
+            sigma = 0.02 + 0.13 * strength / 100
+            spacing = max(0.5, (float(p.get("radius") or 2.5)) * h / 1080) / 2
+            u, v = self._coords(h, w)
+            acc, wsum, k = torch.zeros_like(img), torch.zeros_like(a), 0.5 / (sigma * sigma)
+            for j in range(-2, 3):
+                for i in range(-2, 3):
+                    s = img if i == 0 and j == 0 else self.sample(img, u + i * spacing / w, v + j * spacing / h)
+                    e = s[:3] - rgb
+                    wt = torch.exp(-0.32 * (i * i + j * j) - (e * e).sum(0, keepdim=True) * k)
+                    acc += s * wt
+                    wsum += wt
+            return acc / wsum
         if kind == "vignette":
             u, v = self._coords(h, w)
             start = 0.1 + 0.8 * num("size") / 100

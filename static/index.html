@@ -19,20 +19,26 @@
       <button class="icon" id="btnUndo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3"/></svg></button>
       <button class="icon" id="btnRedo" title="Redo (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3"/></svg></button>
     </div>
-    <div class="toolgroup pages" id="pageSwitch" title="Pages: Edit (Shift+4), Colour (Shift+6), Audio (Shift+7), Compress (Shift+8)">
+    <div class="toolgroup pages seg" id="pageSwitch" title="Pages: Edit (Shift+4), Colour (Shift+6), Audio (Shift+7), Compress (Shift+8)">
       <button class="page-btn" data-page="edit" title="Edit page (Shift+4)">Edit</button>
       <button class="page-btn" data-page="colour" title="Colour page (Shift+6): shots, wheels, curves and shot match">Colour</button>
       <button class="page-btn" data-page="audio" title="Audio page (Shift+7): timeline, mixer, clip effects and analysers">Audio</button>
+      <button class="page-btn" data-page="generate" title="Generate page (Shift+5): extend, prepend, bridge or replace clips, or make new shots, in WanGP">Generate</button>
       <button class="page-btn" data-page="compress" title="Compress page (Shift+8): make small files of the timeline, clips or any video, to a target file size">Compress</button>
     </div>
     <div id="projectTitle" title="Click to rename the project"></div>
+    <span id="projectInfo" class="dim"></span>
     <div class="spacer"></div>
+    <button id="btnLayout" class="topbtn" title="Layouts: the built-in one for each page and the ones you save"><span class="dim">Layout</span> <span id="layoutName">Edit</span> <svg viewBox="0 0 24 24" class="chev"><path d="M6 9l6 6 6-6"/></svg></button>
+    <button id="btnUi" class="topbtn" title="Interface size, density and help text" aria-label="Interface size">Aa <span id="uiSize">100%</span></button>
     <span id="saveState"></span>
     <button id="btnExport" class="primary">Export</button>
     <span id="hostButtons" title="Full screen"></span>
   </header>
 
   <div id="workspace">
+    <nav id="rail" aria-label="Panels"></nav>
+    <div id="mainArea">
     <div id="upper">
       <aside class="dock" id="dock-left"></aside>
       <div class="splitter v" data-split="left"></div>
@@ -58,6 +64,7 @@
           <select id="viewerQuality" class="small" title="Viewer picture: light 540p proxies (smooth), or the original files at full resolution (sharp, heavier to play)">
             <option value="proxy">Proxy</option><option value="full">Full res</option>
           </select>
+          <button class="icon" id="btnPopout" title="Pop the viewer out into its own window (for a second monitor)" aria-label="Pop out the viewer"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5"/></svg></button>
           <button class="icon" id="btnFullscreen" title="Full screen (Esc to leave)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
         </div>
       </section>
@@ -72,8 +79,7 @@
           <select id="tlSelect" title="Timelines in this project (alternate cuts share the media)"></select>
           <button class="small icon" id="btnTlMenu" title="New, duplicate, rename or delete timelines">⋯</button>
           <span class="sep"></span>
-          <button class="small" id="btnAddVideoTrack" title="Add a video track">+ Video track</button>
-          <button class="small" id="btnAddAudioTrack" title="Add an audio track">+ Audio track</button>
+          <button class="small" id="btnAddTrack" title="Add a video or audio track">+ Track</button>
           <span class="sep"></span>
           <div class="toolgroup tl-tools" id="tools">
             <button class="tool" data-tool="select" title="Select tool (V)"><svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 1.5L16 20l-2.5 1-3-7.5L5 18z"/></svg></button>
@@ -102,7 +108,9 @@
       <div class="splitter v" data-split="bottom"></div>
       <aside class="dock" id="dock-bottom"></aside>
     </div>
+    </div>
   </div>
+  <footer id="statusbar" aria-label="Jobs"></footer>
 
   <div id="takeover" hidden>
     <div class="takeover-box">

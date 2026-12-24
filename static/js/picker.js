@@ -1,7 +1,7 @@
 // Colour picker on the viewer: click the picture to pick a colour (a 5 x 5 pixel average). It can read the picture
 // as shown, before the curves (what the curves are fed: after the wheels and sliders, before the curves, LUT and shot
 // match), or the source itself before any grade (for white balance). Esc or a right-click cancels.
-import { el, toast } from "./util.js";
+import { el, toast, toLocal } from "./util.js";
 
 export function rgbToHsv([r, g, b]) {
   const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
@@ -36,7 +36,7 @@ export class ColourPicker {
       if (!this.active || !this.pixelAt(e.clientX, e.clientY)) return;
       const rgb = this.readAt(e.clientX, e.clientY);   // the picture as shown, for the swatch
       const r = stage.getBoundingClientRect();
-      if (rgb) { this.swatch.style.background = toHex(rgb); this.hint.style.left = `${e.clientX - r.left + 18}px`; this.hint.style.top = `${e.clientY - r.top + 18}px`; }
+      if (rgb) { this.swatch.style.background = toHex(rgb); this.hint.style.left = `${toLocal(e.clientX - r.left) + 18}px`; this.hint.style.top = `${toLocal(e.clientY - r.top) + 18}px`; }
     }, true);
     window.addEventListener("contextmenu", (e) => { if (this.active) e.preventDefault(); }, true);
     window.addEventListener("keydown", (e) => { if (this.active && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); this.finish(null); } }, true);

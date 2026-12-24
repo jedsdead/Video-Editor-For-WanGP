@@ -13,7 +13,7 @@ import { drawTitle } from "./titles.js";
 import { drawGenerator, effectPasses, EFFECTS, gradeTone, tonePasses } from "./effects.js";
 const EFFECTS_KNOWN = new Set(Object.keys(EFFECTS));
 import { ensureLut } from "./lut.js";
-import { dbToGain, clamp } from "./util.js";
+import { dbToGain, clamp, uiZoom } from "./util.js";
 import { buildChain, PITCH_WORKLET, WORKLET_EFFECTS } from "./audiofx.js";
 
 // Playback troubles, written to the editor's diagnostics log (data folder, diag.log) so they can be looked at later.
@@ -76,11 +76,14 @@ export class Playback {
   layout() {
     if (!P()) return;
     const { width, height } = P().settings;
-    const box = this.stage.getBoundingClientRect();
+    // (the stage's box in page pixels: the page can be zoomed by Interface size)
+    const z = uiZoom();
+    const screen = this.stage.getBoundingClientRect();
+    const box = { width: screen.width / z, height: screen.height / z };
     if (!box.width || !box.height) return;
     // Fit (the default) or a fixed percentage of the project's resolution (100%: one picture pixel per screen pixel)
     const zoom = state.viewerZoom && state.viewerZoom !== "fit" ? parseFloat(state.viewerZoom) : 0;
-    const scale = zoom ? zoom / (window.devicePixelRatio || 1) : Math.min(box.width / width, box.height / height);
+    const scale = zoom ? zoom / ((window.devicePixelRatio || 1) * z) : Math.min(box.width / width, box.height / height);
     this.stage.classList.toggle("zoomed", !!zoom);
     const cssW = Math.max(16, Math.floor(width * scale)), cssH = Math.max(16, Math.floor(height * scale));
     if (zoom) {
@@ -90,8 +93,9 @@ export class Playback {
     const canvas = this.renderer.canvas;
     canvas.style.width = `${cssW}px`;
     canvas.style.height = `${cssH}px`;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const pxW = Math.min(width, Math.round(cssW * dpr)), pxH = Math.min(height, Math.round(cssH * dpr));
+    const dpr = Math.min(2, (window.devicePixelRatio || 1) * z);
+    // the popped-out viewer shows the picture at the project's own resolution
+    const pxW = this.fullBacking ? width : Math.min(width, Math.round(cssW * dpr)), pxH = this.fullBacking ? height : Math.min(height, Math.round(cssH * dpr));
     this.renderer.setSize(Math.max(2, pxW), Math.max(2, pxH));
     this.dirty = true;
     bus.emit("viewer-layout");

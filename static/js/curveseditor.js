@@ -1,7 +1,7 @@
 // Curves editor for the Colour panel: custom curves (master, red, green, blue) and Resolve-style hue / saturation /
 // luminance curves (hue vs hue, hue vs sat, hue vs lum, lum vs sat, sat vs sat). Click to add a point, drag to move,
 // double-click or right-click a point to remove it. The maths is grade.js bakeCurves (timeline_math on export).
-import { el, clamp } from "./util.js";
+import { el, clamp, dpr as DPR } from "./util.js";
 import { curveShape, CURVE_N, IDENTITY, PERIODIC } from "./grade.js";
 
 export const CURVE_MODES = [
@@ -201,7 +201,7 @@ export class CurvesEditor {
   }
 
   draw() {
-    const c = this.canvas, dpr = window.devicePixelRatio || 1;
+    const c = this.canvas, dpr = DPR();
     const w = c.clientWidth, h = c.clientHeight;
     if (!w || !h) return;
     if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }

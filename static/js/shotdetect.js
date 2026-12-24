@@ -2,7 +2,7 @@
 // lets the user review them, then splits the clip into labelled shots.
 import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
-import { api, el, modal, toast, timecode, clamp } from "./util.js";
+import { api, el, modal, toast, timecode, clamp, dpr as DPR } from "./util.js";
 
 const MATCH_WINDOW = 1.5;   // seconds between a prompt cut and the picture cut it is snapped to
 
@@ -128,7 +128,7 @@ export async function openShotDetect(app, clipId) {
   };
 
   function drawGraph(threshold) {
-    const w = Math.max(200, Math.round(graph.clientWidth * devicePixelRatio)), h = Math.round(110 * devicePixelRatio);
+    const w = Math.max(200, Math.round(graph.clientWidth * DPR())), h = Math.round(110 * DPR());
     if (graph.width !== w || graph.height !== h) { graph.width = w; graph.height = h; }
     const ctx = graph.getContext("2d");
     ctx.fillStyle = "#0e0f12"; ctx.fillRect(0, 0, w, h);
@@ -141,16 +141,16 @@ export async function openShotDetect(app, clipId) {
     for (let i = i0; i <= i1; i++) ctx.fillRect(x(i / data.fps), y(data.scores[i]), bw, h - 6 - y(data.scores[i]));
     ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.setLineDash([4, 4]);
     ctx.beginPath(); ctx.moveTo(0, y(threshold)); ctx.lineTo(w, y(threshold)); ctx.stroke(); ctx.setLineDash([]);
-    ctx.font = `${10 * devicePixelRatio}px Segoe UI, sans-serif`;
+    ctx.font = `${10 * DPR()}px Segoe UI, sans-serif`;
     for (const c of current) {
       const on = choice.get(keyOf(c));
-      ctx.strokeStyle = KIND_COLOR[c.kind]; ctx.globalAlpha = on ? 1 : 0.35; ctx.lineWidth = 2 * devicePixelRatio;
-      ctx.beginPath(); ctx.moveTo(x(c.t), 12 * devicePixelRatio); ctx.lineTo(x(c.t), h); ctx.stroke();
-      if (c.labels.length) { ctx.fillStyle = KIND_COLOR[c.kind]; ctx.fillText(c.labels[0].replace(" · Shot ", "S"), x(c.t) + 3, 10 * devicePixelRatio); }
+      ctx.strokeStyle = KIND_COLOR[c.kind]; ctx.globalAlpha = on ? 1 : 0.35; ctx.lineWidth = 2 * DPR();
+      ctx.beginPath(); ctx.moveTo(x(c.t), 12 * DPR()); ctx.lineTo(x(c.t), h); ctx.stroke();
+      if (c.labels.length) { ctx.fillStyle = KIND_COLOR[c.kind]; ctx.fillText(c.labels[0].replace(" · Shot ", "S"), x(c.t) + 3, 10 * DPR()); }
       ctx.globalAlpha = 1;
     }
     const ph = state.playhead - clip.start;
-    if (ph >= 0 && ph <= M.clipDur(clip)) { ctx.fillStyle = "#ff4d4d"; ctx.fillRect(x(M.srcTime(clip, ph)), 0, devicePixelRatio, h); }
+    if (ph >= 0 && ph <= M.clipDur(clip)) { ctx.fillStyle = "#ff4d4d"; ctx.fillRect(x(M.srcTime(clip, ph)), 0, DPR(), h); }
   }
   graph.addEventListener("click", (e) => {
     const r = graph.getBoundingClientRect();

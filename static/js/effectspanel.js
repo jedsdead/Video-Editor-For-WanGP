@@ -95,7 +95,7 @@ function paintAudioEffect(canvas, type) {
 }
 
 const BLURB = {
-  blur: "Gaussian blur", sharpen: "Crisper detail", vignette: "Darken the edges", grain: "Animated film grain",
+  blur: "Gaussian blur", sharpen: "Crisper detail", denoise: "Smooth noise, keep edges", vignette: "Darken the edges", grain: "Animated film grain",
   bw: "Black and white", chroma: "Key out green or blue", flip: "Mirror the picture", pixelate: "Mosaic blocks",
   aberration: "Colour fringing", letterbox: "Cinema bars", look: "Colour looks: teal & orange, day for night, matrix, sepia…",
   glow: "Soft light bleeding from the bright parts", posterize: "Flat bands of colour", invert: "Negative image", scanlines: "CRT / video lines",
@@ -126,6 +126,7 @@ function paintEffect(canvas, type) {
   ctx.clearRect(0, 0, w, h);
   if (type === "blur") { ctx.filter = "blur(2.5px)"; scene(ctx, w, h); }
   else if (type === "bw") { ctx.filter = "grayscale(1)"; scene(ctx, w, h); }
+  else if (type === "denoise") { ctx.filter = "blur(0.6px)"; scene(ctx, w, h); }
   else if (type === "sharpen") { ctx.filter = "contrast(1.35) saturate(1.15)"; scene(ctx, w, h); }
   else if (type === "flip") { ctx.translate(w, 0); ctx.scale(-1, 1); scene(ctx, w, h); }
   else if (type === "pixelate") {

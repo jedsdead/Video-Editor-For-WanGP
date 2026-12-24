@@ -1,7 +1,7 @@
 // Inspector panel: properties of the selected clips / transition, or project settings and media info.
 import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
-import { api, el, toast, timecode, shortTime, clamp } from "./util.js";
+import { api, el, toast, timecode, shortTime, clamp, showMenu, dpr as DPR } from "./util.js";
 import { CURVES, FADE_CURVES } from "./keys.js";
 import { AUDIO_EFFECTS, AUDIO_EFFECT_GROUPS, defaultAudioParams } from "./audiofx.js";
 import { eqMonitor, MONITORED } from "./eqmonitor.js";
@@ -10,6 +10,8 @@ import { EFFECTS, EFFECT_ORDER, defaultEffectParams } from "./effects.js";
 import { openRegenDialog, canRegenerate } from "./regen.js";
 import { openGenerate, rerollFor, sides, MODE_LABEL } from "./gendialog.js";
 import { genSection, isStale, finalIndex } from "./finalrender.js";
+import { canEnhance, openEnhance } from "./enhance.js";
+import { foldByDefault } from "./collapse.js";
 import { FAMILIES, AUDIO_TRANSITIONS, DISSOLVE_STYLES, IRIS_SHAPES, ANGLE_PRESETS, DEFAULT_PARAMS, MAX_BORDER, isAudioTransition, hasEdge } from "./transitions.js";
 
 // Standard delivery sizes (not tied to WanGP's pixel budgets), grouped
@@ -114,7 +116,7 @@ export class Inspector {
       this.readout("Start", () => timecode(live().start, fps)),
       this.readout("Duration", () => `${timecode(M.clipDur(live()), fps)}  (${shortTime(M.clipDur(live()))})`),
       this.readout("Contains", () => `${members.filter(c => M.trackKind(c.trackId) === "video").length} video, ${members.filter(c => M.trackKind(c.trackId) === "audio").length} audio clip(s)`),
-      el("div.dim", { style: { fontSize: "11px", margin: "4px 0" } }, "Opacity, transform, fades, grade and effects here apply on top of the clips inside. Open it (double-click) to edit, trim or regenerate the clips inside; nothing is re-encoded."),
+      el("div.dim.help", { style: { fontSize: "11px", margin: "4px 0" } }, "Opacity, transform, fades, grade and effects here apply on top of the clips inside. Open it (double-click) to edit, trim or regenerate the clips inside; nothing is re-encoded."),
       el("div.btnrow", {},
         el("button.small", { onclick: () => { M.edit("Open compound clip", () => M.setCompoundOpen(cp.id, true)); M.select([members[0].id]); } }, "Open"),
         el("button.small", { onclick: () => { M.edit("Break apart compound clip", () => M.breakCompound(cp.id)); M.select(members.map(c => c.id)); } }, "Break apart")));
@@ -128,7 +130,7 @@ export class Inspector {
       this.section("Audio",
         this.keySlider("Volume", [x], "volume", { toUi: (v) => Math.round(v * 10) / 10, fromUi: (v) => v, min: -60, max: 12, step: 0.1, format: (v) => v.toFixed(1) }),
         ...fade("Fade in", "aFadeIn", "aFadeInCurve"), ...fade("Fade out", "aFadeOut", "aFadeOutCurve"),
-        el("div.dim", { style: { fontSize: "11px" } }, "Applies on top of the volume and fades of the audio clips inside."));
+        el("div.dim.help", { style: { fontSize: "11px" } }, "Applies on top of the volume and fades of the audio clips inside."));
     }
   }
 
@@ -142,17 +144,19 @@ export class Inspector {
     const live = (c) => M.getClip(c.id) || c;
     const fps = M.fps();
     if (compound) { /* the compound section above */ }
-    else if (clips.length === 1) {
-      const nameInput = el("input", { type: "text", value: first.name || "", onchange: (e) => M.edit("Rename clip", () => { live(first).name = e.target.value; }) });
-      this.section("Clip",
-        el("div.field.wide", {}, el("label", {}, "Name"), nameInput),
-        this.readout("Track", () => M.trackLabel(M.getTrack(live(first).trackId) || {})),
-        this.readout("Start", () => timecode(live(first).start, fps)),
-        this.readout("Duration", () => `${timecode(M.clipDur(live(first)), fps)}  (${shortTime(M.clipDur(live(first)))})`),
-        !M.isStill(first) ? this.readout("Source in / out", () => `${live(first).in.toFixed(2)}s → ${live(first).out.toFixed(2)}s`) : null,
-        this.readout("Media", () => (M.mediaOf(first) || {}).name || "?"));
+    else if (clips.length === 1 || (clips.length === 2 && clips[0].linkId && clips[0].linkId === clips[1].linkId)) {
+      // one clip, or a video and its own linked sound: the video's header
+      const one = clips.find(c => M.trackKind(c.trackId) === "video") || first;
+      this.renderClipHeader(one);
+      foldByDefault("Details");
+      this.section("Details",
+        this.readout("Track", () => M.trackLabel(M.getTrack(live(one).trackId) || {})),
+        this.readout("Start", () => timecode(live(one).start, fps)),
+        this.readout("Duration", () => `${timecode(M.clipDur(live(one)), fps)}  (${shortTime(M.clipDur(live(one)))})`),
+        !M.isStill(one) ? this.readout("Source in / out", () => `${live(one).in.toFixed(2)}s → ${live(one).out.toFixed(2)}s`) : null,
+        this.readout("Media", () => (M.mediaOf(one) || {}).name || "?"));
     } else {
-      this.section(`${clips.length} clips selected`, el("div.dim", {}, "Changes apply to every selected clip of the matching kind."));
+      this.section(`${clips.length} clips selected`, el("div.dim.help", {}, "Changes apply to every selected clip of the matching kind."));
     }
 
     // a shot and its linked audio share the same shot details: show them once
@@ -212,7 +216,7 @@ export class Inspector {
         this.curveSelect("Fade in shape ", audio, "fadeInCurve"),
         this.slider("Fade out ", { get: () => (M.getClip(audio[0].id) || audio[0]).fadeOut || 0, set: (v) => each(audio, c => { c.fadeOut = Math.min(v, M.clipDur(c)); })(), min: 0, max: 10, step: 0.01, format: (v) => v.toFixed(2), editLabel: "Audio fade out" }),
         this.curveSelect("Fade out shape ", audio, "fadeOutCurve"),
-        el("div.dim", { style: { fontSize: "11px" } }, "Volume is in dB. Track level and pan are in the Mixer."),
+        el("div.dim.help", { style: { fontSize: "11px" } }, "Volume is in dB. Track level and pan are in the Mixer."),
         video.length ? null : this.keyHelp());
       if (!compound) this.renderAudioEffects(audio);
     }
@@ -256,7 +260,7 @@ export class Inspector {
     update();
     this.refreshers.push(update);
     return [el("div.field.wide", {}, el("label", {}, "Blend mode"), blend), el("div.field.wide", {}, el("label", {}, "Mask"), shape), rows,
-      el("div.dim", { style: { fontSize: "11px", marginTop: "4px" } }, "Mask sizes and positions are fractions of the clip's own picture (it moves and scales with the clip). Blend modes mix the clip with the tracks below it.")];
+      el("div.dim.help", { style: { fontSize: "11px", marginTop: "4px" } }, "Mask sizes and positions are fractions of the clip's own picture (it moves and scales with the clip). Blend modes mix the clip with the tracks below it.")];
   }
 
   // Flip horizontal / vertical: mirror the picture (not keyframed). Several clips: flips them all one way.
@@ -329,7 +333,7 @@ export class Inspector {
 
   // ---------------------------------------------------------------- keyframed fields
   keyHelp() {
-    return el("div.dim", { style: { fontSize: "11px", marginTop: "6px", lineHeight: "1.45" } },
+    return el("div.dim.help", { style: { fontSize: "11px", marginTop: "6px", lineHeight: "1.45" } },
       "◆ adds or removes a keyframe at the playhead. Once a property has keyframes, changing it adds one automatically. On the timeline, Ctrl+click a clip's line to add one, drag points to move them and right-click a point for its ease. Right-click a clip to choose which property its line shows.");
   }
 
@@ -427,7 +431,7 @@ export class Inspector {
     const [a, b] = info.source || [0, 0];
     const parts = [el("div.kv", {}, el("span", {}, "Shot"), el("span", {}, `${info.index} of ${info.count}`),
       el("span", {}, "Source"), el("span", {}, `${a.toFixed(2)}s – ${b.toFixed(2)}s`))];
-    if (!info.shots?.length) parts.push(el("div.dim", { style: { fontSize: "11px", marginTop: "6px" } }, "Found from the picture. This clip's prompt has no shot list."));
+    if (!info.shots?.length) parts.push(el("div.dim.help", { style: { fontSize: "11px", marginTop: "6px" } }, "Found from the picture. This clip's prompt has no shot list."));
     for (const s of info.shots || []) {
       parts.push(el("div.dim", { style: { fontSize: "11px", margin: "8px 0 3px" } }, `Prompt: window ${s.window}, shot ${s.shot}`),
         el("div.prompt-box", {}, s.text),
@@ -442,7 +446,7 @@ export class Inspector {
     const each = (fn) => () => list.forEach(c => { const l = M.getClip(c.id); if (l) fn(l); });
     this.defaults = { ...(this.defaults || {}), Opacity: 100 };
     this.section("Adjustment layer",
-      el("div.dim", { style: { fontSize: "11px", marginBottom: "6px", lineHeight: "1.45" } },
+      el("div.dim.help", { style: { fontSize: "11px", marginBottom: "6px", lineHeight: "1.45" } },
         "Its colour grade and effects apply to everything on the tracks below it, for as long as it lasts. Opacity mixes the result with the original."),
       this.keySlider("Opacity", list, "opacity", { toUi: (v) => Math.round(v * 1000) / 10, fromUi: (v) => v / 100, min: 0, max: 100, step: 0.5 }),
       this.slider("Fade in", { get: () => (M.getClip(list[0].id) || list[0]).fadeIn || 0, set: (v) => each(c => { c.fadeIn = Math.min(v, M.clipDur(c)); })(), min: 0, max: 10, step: 1 / fps, format: (v) => v.toFixed(2), editLabel: "Fade in" }),
@@ -463,7 +467,7 @@ export class Inspector {
     };
     const parts = kind === "solid" ? [colour("color", "Colour")] : [colour("color", "Start colour"), colour("color2", "End colour"),
       this.slider("Angle", { get: () => Number(live().gen?.angle) || 0, set: (v) => { const l = live(); l.gen = { ...(l.gen || {}), angle: v }; }, min: 0, max: 359, step: 1, format: (v) => Math.round(v), editLabel: "Gradient angle" }),
-      el("div.dim", { style: { fontSize: "11px" } }, "The direction the gradient runs from the start colour to the end colour: 0° is left to right, 90° is bottom to top.")];
+      el("div.dim.help", { style: { fontSize: "11px" } }, "The direction the gradient runs from the start colour to the end colour: 0° is left to right, 90° is bottom to top.")];
     this.section(kind === "solid" ? "Solid colour" : "Gradient", ...parts);
   }
 
@@ -577,7 +581,7 @@ export class Inspector {
       this.refreshers.push(() => card.classList.toggle("off", fxLive().on === false));
       holder.append(card);
     });
-    if (effects.length) holder.append(el("div.dim", { style: { fontSize: "11px", marginTop: "4px" } }, "Effects run top to bottom, after the colour grade. Sliders keyframe with ◆ like any other property."));
+    if (effects.length) holder.append(el("div.dim.help", { style: { fontSize: "11px", marginTop: "4px" } }, "Effects run top to bottom, after the colour grade. Sliders keyframe with ◆ like any other property."));
   }
 
   // ---------------------------------------------------------------- regeneration & takes
@@ -604,18 +608,7 @@ export class Inspector {
     };
     drawJobs();
     this.cleanups.push(bus.on("regen-jobs", drawJobs));
-    const can = (mode) => !sides(mode, { clipId: clip.id }).reason;
-    const button = (label, mode, title) => el("button.small", { disabled: !can(mode), title, onclick: () => openGenerate(this.app, mode, { clipId: clip.id }) }, label);
-    const parts = [
-      el("div.btnrow", {},
-        button("Extend…", "extend", "Continue this clip from its last frames"),
-        button("Prepend…", "prepend", "Generate what happens before this clip, running into its first frames"),
-        button("Replace…", "replace", "Regenerate this clip so it joins its neighbours (comes back as a take)"),
-        button("Bridge…", "bridge", "Generate a new piece between this clip and the next one")),
-      canRegenerate(clip) ? el("div.btnrow", {},
-        el("button.small", { title: "A new take of this shot from its prompt, without pinned neighbours", onclick: () => openRegenDialog(this.app, clip.id, "new") }, "Fresh take…")) : null,
-      jobsBox,
-    ];
+    const parts = [jobsBox];
     const g = live().gen;
     if (g) {
       const fps = M.fps();
@@ -628,7 +621,6 @@ export class Inspector {
         el("div.seams", {}, verdict("Into it", seam.left), verdict("Out of it", seam.right),
           !seam.left && !seam.right ? el("span.dim.small", {}, "Measuring the joins…") : null),
         el("div.btnrow", {},
-          el("button.small", { title: "Generate this again with a new seed; the result is added as another take", onclick: () => rerollFor(this.app, live()) }, "Reroll…"),
           el("button.small", { title: "Play 2s either side of the join into this clip", onclick: () => previewJoin(live().start) }, "▶ Join in"),
           el("button.small", { title: "Play 2s either side of the join out of this clip", onclick: () => previewJoin(M.clipEnd(live())) }, "▶ Join out"),
           el("button.small", { title: "Measure the joins (and the join match) again", onclick: () => { this.app.regen.rateSeams(clip.id); if (live().level?.on !== false) this.app.regen.matchJoins(clip.id); } }, "Re-measure")));
@@ -654,9 +646,57 @@ export class Inspector {
           onclick: (e) => { e.stopPropagation(); M.edit("Remove take", () => M.removeTake(clip.id, i)); } }, "✕") : null);
     });
     if (takes.length) parts.push(el("div.takes", {}, el("div.dim", { style: { fontSize: "11px", margin: "6px 0 4px" } }, "Takes (click to use one):"), ...rows));
-    parts.push(el("div.dim", { style: { fontSize: "11px", marginTop: "6px", lineHeight: "1.45" } },
+    parts.push(el("div.dim.help", { style: { fontSize: "11px", marginTop: "6px", lineHeight: "1.45" } },
       "Generations run in WanGP's queue. The clip before is handed to H3 as motion context (or pinned inside the run), and the clip after is pinned at the run's end and trimmed off, so the new footage continues out of and into them; latent grade when saved latents exist. Generating the same slot again adds a take."));
-    this.section("Generate", ...parts);
+    const sec = this.section("Generation", ...parts);
+    // nothing to show until the clip has been generated, has takes or has a job running
+    const settle = () => { sec.hidden = !g && takes.length < 2 && !jobsBox.children.length; };
+    settle();
+    this.cleanups.push(bus.on("regen-jobs", settle));
+  }
+
+  // ---------------------------------------------------------------- the selected clip's header
+  // Its picture, name (click to rename), where it sits, and its actions as chips: generate around it, enhance it,
+  // switch takes. The details (track, times, source range) are in the Details section under it.
+  renderClipHeader(clip) {
+    const live = () => M.getClip(clip.id) || clip;
+    const item = M.mediaOf(clip);
+    const fps = M.fps();
+    const thumb = el("div.ih-thumb");
+    if (item?.kind === "video" && item.thumbs === "ready") Object.assign(thumb.style, { backgroundImage: `url(api/media/${item.id}/thumbs)`, backgroundSize: `${(item.thumb_count || 1) * 100}% 100%`, backgroundPosition: "0 0" });
+    else if (item?.kind === "image") thumb.style.backgroundImage = `url(api/media/${item.id}/original)`;
+    else thumb.classList.add(M.trackKind(clip.trackId) === "audio" ? "audio" : "other");
+    const name = el("input.ih-name", { type: "text", value: clip.name || item?.name || "", title: "The clip's name: click to rename it", "aria-label": "Clip name",
+      onchange: (e) => M.edit("Rename clip", () => { live().name = e.target.value; }) });
+    const sub = el("div.ih-sub");
+    const update = () => {
+      const c = live(), takes = c.takes || [];
+      sub.textContent = [M.trackLabel(M.getTrack(c.trackId) || {}), `${timecode(c.start, fps)} → ${timecode(M.clipEnd(c), fps)}`, shortTime(M.clipDur(c)),
+        takes.length > 1 ? `take ${(c.takeIndex || 0) + 1} of ${takes.length}` : null].filter(Boolean).join(" · ");
+    };
+    update();
+    this.refreshers.push(update);
+    const chips = el("div.ih-chips");
+    const chip = (label, title, action, disabled = false) => chips.append(el("button.chip", { title, disabled, onclick: action }, label));
+    const video = M.trackKind(clip.trackId) === "video" && !M.isStill(clip) && !M.isGenerator(clip);
+    if (video) {
+      const gen = (label, mode, title) => { const why = sides(mode, { clipId: clip.id }).reason; chip(label, why || title, () => openGenerate(this.app, mode, { clipId: clip.id }), !!why); };
+      gen("Extend", "extend", "Continue this clip from its last frames");
+      gen("Prepend", "prepend", "Generate what happens before this clip, running into its first frames");
+      gen("Replace", "replace", "Regenerate this clip so it joins its neighbours (comes back as a take)");
+      gen("Bridge", "bridge", "Generate a new piece between this clip and the next one");
+      if (canRegenerate(clip)) chip("Fresh take", "A new take of this shot from its prompt, without pinned neighbours", () => openRegenDialog(this.app, clip.id, "new"));
+      if (live().gen) chip("Reroll", "Generate this again with a new seed; the result is added as another take", () => rerollFor(this.app, live()));
+    }
+    if (canEnhance(clip)) chip("Enhance", "Upscale it or apply DLSS 5 Neural Rendering (or another of WanGP's upscalers), previewed first, kept as a take", () => openEnhance(this.app, clip.id));
+    const takes = live().takes || [];
+    if (takes.length > 1) chip(`Takes · ${takes.length} ▾`, "Switch to another take", (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      showMenu(r.left, r.bottom + 2, takes.map((t, i) => ({ label: `${i + 1}. ${t.label || "Take"}`, check: (live().takeIndex || 0) === i,
+        action: () => M.edit("Switch take", () => M.setTake(clip.id, i)) })));
+    });
+    const box = el("div.insp-clip", {}, el("div.ih-top", {}, thumb, el("div.ih-text", {}, name, sub)), chips.children.length ? chips : null);
+    this.body.append(box);
   }
 
   // ---------------------------------------------------------------- titles
@@ -690,7 +730,7 @@ export class Inspector {
       row("Background", check(t.box.on, "Box", (t, v) => { t.box.on = v; }), color(t.box.color, (t, v) => { t.box.color = v; }, "bc"),
         el("span.dim", {}, "opacity"), num(t.box.opacity, 0, 1, 0.05, (t, v) => { t.box.opacity = v; }, "bo"),
         el("span.dim", {}, "padding"), num(t.box.padding, 0, 400, 1, (t, v) => { t.box.padding = v; }, "bp")),
-      el("div.dim", { style: { fontSize: "11px", marginTop: "4px" } }, "Position, scale, rotation, opacity and fades are in the Video section and can be keyframed to animate the title."));
+      el("div.dim.help", { style: { fontSize: "11px", marginTop: "4px" } }, "Position, scale, rotation, opacity and fades are in the Video section and can be keyframed to animate the title."));
   }
 
   // ---------------------------------------------------------------- speed
@@ -707,7 +747,7 @@ export class Inspector {
     });
     const drawGraph = () => {
       const c = first();
-      const w = Math.max(60, Math.round(graph.clientWidth * devicePixelRatio)), h = Math.round(56 * devicePixelRatio);
+      const w = Math.max(60, Math.round(graph.clientWidth * DPR())), h = Math.round(56 * DPR());
       if (graph.width !== w || graph.height !== h) { graph.width = w; graph.height = h; }
       const ctx = graph.getContext("2d");
       ctx.fillStyle = "#0e0f12"; ctx.fillRect(0, 0, w, h);
@@ -716,14 +756,14 @@ export class Inspector {
       const maxV = Math.max(1.2, ...ks.map(k => k.v), M.speeds(c)[0]) * 1.1;
       const yOf = (v) => h - 4 - (h - 8) * v / maxV;
       ctx.strokeStyle = "rgba(255,255,255,.12)"; ctx.beginPath(); ctx.moveTo(0, yOf(1)); ctx.lineTo(w, yOf(1)); ctx.stroke();
-      ctx.fillStyle = "rgba(255,255,255,.35)"; ctx.font = `${9 * devicePixelRatio}px Segoe UI, sans-serif`; ctx.fillText("100%", 3, yOf(1) - 2);
-      ctx.strokeStyle = "#ffe14d"; ctx.lineWidth = 1.5 * devicePixelRatio; ctx.beginPath();
+      ctx.fillStyle = "rgba(255,255,255,.35)"; ctx.font = `${9 * DPR()}px Segoe UI, sans-serif`; ctx.fillText("100%", 3, yOf(1) - 2);
+      ctx.strokeStyle = "#ffe14d"; ctx.lineWidth = 1.5 * DPR(); ctx.beginPath();
       for (let i = 0; i <= w; i += 2) { const v = M.speedAt(c, i / w * d); i ? ctx.lineTo(i, yOf(v)) : ctx.moveTo(i, yOf(v)); }
       ctx.stroke();
       ctx.fillStyle = "#ffe14d";
       for (const k of ks) { const x = k.t / d * w, y = yOf(k.v); ctx.beginPath(); ctx.moveTo(x, y - 4); ctx.lineTo(x + 4, y); ctx.lineTo(x, y + 4); ctx.lineTo(x - 4, y); ctx.fill(); }
       const px = (state.playhead - c.start) / d * w;
-      if (px >= 0 && px <= w) { ctx.fillStyle = "#ff4d4d"; ctx.fillRect(px, 0, devicePixelRatio, h); }
+      if (px >= 0 && px <= w) { ctx.fillStyle = "#ff4d4d"; ctx.fillRect(px, 0, DPR(), h); }
     };
     const ramp = (from, to, curveName) => {
       M.edit("Speed ramp", () => {
@@ -755,7 +795,7 @@ export class Inspector {
       el("div.field.wide", {}, el("label", {}, "In-betweens"), interp),
       this.reverseRow(timed),
       el("div.btnrow", {}, el("button.small", { title: "Insert a held frame of the clip under the playhead (Shift+F)", onclick: () => this.app.freezeFrame() }, "Freeze frame at playhead")),
-      el("div.dim", { style: { fontSize: "11px", marginTop: "4px" } },
+      el("div.dim.help", { style: { fontSize: "11px", marginTop: "4px" } },
         "Speed can go down to 0% (the frame holds). Ramps keep the clip's length and change how much of the source it uses. Ramp presets start at the playhead when it is over the clip. Right-click a clip > Show keyframes > Speed to edit the curve on the timeline. Optical flow is applied on export."));
   }
 
@@ -823,7 +863,7 @@ export class Inspector {
     const angle = () => {
       const presets = el("div.btnrow", {}, ANGLE_PRESETS.map(([deg, arrow]) => el("button.small", { title: `${deg}°`, style: { minWidth: "30px" }, onclick: () => setParam("angle", deg, "Transition angle") }, arrow)));
       return [this.slider("Angle", { get: () => Number(params().angle) || 0, set: (v) => { live().params = { ...params(), angle: v }; }, min: 0, max: 359, step: 1, format: (v) => Math.round(v), editLabel: "Transition angle" }),
-        presets, el("div.dim", { style: { fontSize: "11px" } }, "The direction the edge travels: 0° moves right, 90° moves up.")];
+        presets, el("div.dim.help", { style: { fontSize: "11px" } }, "The direction the edge travels: 0° moves right, 90° moves up.")];
     };
     if (tr.type === "dissolve") {
       controls.push(choose("style", DISSOLVE_STYLES, "Style", true));

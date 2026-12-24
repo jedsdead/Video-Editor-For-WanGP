@@ -2,7 +2,7 @@
 // marquee, transitions, scrubbing, drag-and-drop from the media bin).
 import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
-import { clamp, dbToGain, gainToDb, el, showMenu, timecode, clock, clockMode_ } from "./util.js";
+import { clamp, dbToGain, gainToDb, el, showMenu, timecode, clock, clockMode_, uiZoom, localPoint, dpr as DPR } from "./util.js";
 import { curve } from "./keys.js";
 import { transitionLabel, isAudioTransition } from "./transitions.js";
 import { isNeutral } from "./grade.js";
@@ -40,6 +40,14 @@ export class Timeline {
     canvas.addEventListener("pointercancel", (e) => this.up(e));
     canvas.addEventListener("pointerleave", () => { if (!this.drag) { this.hover = null; this.draw(); } });
     canvas.addEventListener("wheel", (e) => this.wheel(e), { passive: false });
+    // Safari's trackpad pinch (other browsers send it as Ctrl + wheel)
+    canvas.addEventListener("gesturestart", (e) => { e.preventDefault(); this.gestureScale = 1; });
+    canvas.addEventListener("gesturechange", (e) => {
+      e.preventDefault();
+      const [x] = this.local(e);
+      this.setZoom(this.pps * e.scale / (this.gestureScale || 1), x);
+      this.gestureScale = e.scale;
+    });
     canvas.addEventListener("contextmenu", (e) => this.context(e));
     canvas.addEventListener("dblclick", (e) => this.dblclick(e));
     canvas.addEventListener("dragover", (e) => this.dragOver(e));
@@ -52,8 +60,10 @@ export class Timeline {
 
   // ---------------------------------------------------------------- geometry
   resize() {
-    const dpr = window.devicePixelRatio || 1;
-    const r = this.wrap.getBoundingClientRect();
+    // page pixels (the page can be zoomed by Interface size); the canvas is drawn at the screen's own pixels
+    const dpr = DPR();
+    const z = uiZoom(), sr = this.wrap.getBoundingClientRect();
+    const r = { width: sr.width / z, height: sr.height / z };
     this.width = r.width; this.height = r.height;
     this.canvas.width = Math.max(1, Math.round(r.width * dpr));
     this.canvas.height = Math.max(1, Math.round(r.height * dpr));
@@ -180,7 +190,7 @@ export class Timeline {
   paint() {
     if (!P() || !this.width) return;
     const ctx = this.ctx;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = DPR();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#16171b";
     ctx.fillRect(0, 0, this.width, this.height);
@@ -803,7 +813,10 @@ export class Timeline {
             || zone === "fadeIn" || zone === "fadeOut" || zone === "key" || zone === "line") { zone = "body"; keyIndex = -1; }
       }
       const score = zone === "key" ? -1 : zone === "body" ? 1 : 0;
-      if (!best || score < best.score) best = { clip, zone, score, keyIndex };
+      // on a cut between two touching clips both edges are in reach: the one on the pointer's side of the cut wins
+      // (left of it, the left clip's end; right of it, the right clip's start)
+      const inside = zone === "trimL" ? x - x0 : zone === "trimR" ? x1 - x : 0;
+      if (!best || score < best.score || (score === best.score && score === 0 && inside > best.inside)) best = { clip, zone, score, keyIndex, inside };
     }
     if (best) return { area: "clip", row, t, clip: best.clip, zone: best.zone, keyIndex: best.keyIndex, lane: this.lane(best.clip, row) };
     return { area: "row", row, t };
@@ -827,7 +840,7 @@ export class Timeline {
   }
 
   // ---------------------------------------------------------------- pointer
-  local(e) { const r = this.canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+  local(e) { const p = localPoint(e, this.canvas); return [p.x, p.y]; }
 
   down(e) {
     if (!P() || state.readOnly) return;
@@ -983,6 +996,7 @@ export class Timeline {
     const firstMove = !d.moved;
     d.moved = true;
     this.snapLine = null;
+    if (d.mode !== "pan" && !this.edgeLoop) this.edgeScroll(e, x);
     if (d.mode === "pan") { this.scrollX = Math.max(0, d.scrollX - (x - d.startX)); this.scrollY = Math.max(0, d.scrollY - (y - d.startY)); this.renderHeaders(); this.draw(); return; }
     if (d.mode === "scrub") { this.scrubTo(x, e); return; }
     if (d.mode === "marker") {
@@ -1115,6 +1129,7 @@ export class Timeline {
   }
 
   up(e) {
+    this.stopEdgeScroll();
     const d = this.drag;
     this.drag = null;
     this.dragLabel = null;
@@ -1166,17 +1181,56 @@ export class Timeline {
   wheel(e) {
     e.preventDefault();
     const [x] = this.local(e);
-    if (e.ctrlKey || e.metaKey) { this.setZoom(this.pps * Math.pow(1.0015, -e.deltaY), x); return; }
-    const horizontal = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
-    const canScrollY = this.contentHeight + RULER_H > this.height;
-    if (horizontal || !canScrollY) {
-      this.scrollX = Math.max(0, this.scrollX + (horizontal ? (e.deltaX || e.deltaY) : e.deltaY));
-      this.syncScrollbar();
-    } else {
-      this.scrollY = clamp(this.scrollY + e.deltaY, 0, Math.max(0, this.contentHeight + RULER_H - this.height + 10));
-      this.headersInner.style.transform = `translateY(${-this.scrollY}px)`;
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.width : 1;   // lines or pages (Firefox) to pixels
+    const dx = e.deltaX * unit, dy = e.deltaY * unit;
+    if (e.ctrlKey || e.metaKey) {
+      // a trackpad pinch arrives as Ctrl + many small steps, a mouse wheel with Ctrl as a few large ones
+      this.setZoom(this.pps * Math.exp(-dy * (Math.abs(dy) < 50 ? 0.01 : 0.0015)), x);
+      return;
     }
+    const canScrollY = this.contentHeight + RULER_H > this.height;
+    const maxY = Math.max(0, this.contentHeight + RULER_H - this.height + 10);
+    const scrollY = (v) => { this.scrollY = clamp(this.scrollY + v, 0, maxY); this.headersInner.style.transform = `translateY(${-this.scrollY}px)`; };
+    if (e.shiftKey) this.scrollX = Math.max(0, this.scrollX + (dy || dx));
+    else if (dx !== 0) {
+      // two fingers on a trackpad: both directions at once
+      this.scrollX = Math.max(0, this.scrollX + dx);
+      if (canScrollY && Math.abs(dy) > 0.5) scrollY(dy);
+    } else if (canScrollY) scrollY(dy);
+    else this.scrollX = Math.max(0, this.scrollX + dy);
+    this.syncScrollbar();
     this.draw();
+  }
+
+  // While a drag (the playhead, a clip, a trim, a range...) is near the left or right edge, scroll the timeline that way,
+  // faster the further past the edge, and carry on the drag as if the pointer had moved.
+  edgeScroll(e, x) {
+    const edge = 28;
+    this.edgeEvent = e;
+    this.edgeV = x > this.width - edge ? x - (this.width - edge) : x < edge ? x - edge : 0;
+    if (!this.edgeV) { this.stopEdgeScroll(); return; }
+    if (this.edgeRaf) return;
+    const step = () => {
+      this.edgeRaf = null;
+      const d = this.drag;
+      if (!d || !this.edgeV) return;
+      const before = this.scrollX;
+      this.scrollX = Math.max(0, this.scrollX + clamp(this.edgeV, -80, 80) * 0.4);
+      const delta = this.scrollX - before;
+      if (Math.abs(delta) < 0.01) return;          // already at the start
+      d.startX -= delta;                           // the drag's start stays on the same moment
+      this.syncScrollbar();
+      this.edgeLoop = true;
+      try { this.move(this.edgeEvent); } finally { this.edgeLoop = false; }
+      this.draw();
+      this.edgeRaf = requestAnimationFrame(step);
+    };
+    this.edgeRaf = requestAnimationFrame(step);
+  }
+  stopEdgeScroll() {
+    if (this.edgeRaf) cancelAnimationFrame(this.edgeRaf);
+    this.edgeRaf = null;
+    this.edgeV = 0;
   }
 
   dblclick(e) {
@@ -1250,8 +1304,8 @@ export class Timeline {
   }
   previewMedia(item, clientX, clientY) {
     if (!item || !P() || state.readOnly || !this.overCanvas(clientX, clientY)) { this.clearGhost(); return false; }
-    const r = this.canvas.getBoundingClientRect();
-    this.mediaGhost(item, clientX - r.left, clientY - r.top);
+    const r = this.canvas.getBoundingClientRect(), z = uiZoom();
+    this.mediaGhost(item, (clientX - r.left) / z, (clientY - r.top) / z);
     return true;
   }
   dropMedia(item, clientX, clientY) {

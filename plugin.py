@@ -11,14 +11,20 @@ class VideoEditorPlugin(WAN2GPPlugin):
     def __init__(self):
         super().__init__()
         self.name = "Video Editor"
-        self.version = "4.2.1"
+        self.version = "5.0"
         self.description = ("Multi-track video editor: magnetic or free timeline, blade and range tools, transitions, "
                             "colour wheels, scopes, audio mixer, speed ramps with optical flow and export.")
 
     def setup_ui(self):
         self.request_global("server_config")
-        for name in ("get_model_def", "get_model_name", "collect_current_model_settings_with_media"):
+        for name in ("get_model_def", "get_model_name", "collect_current_model_settings_with_media", "get_current_model_settings"):
             self.request_global(name)
+        # the Media Generator's form refresh and the main tabs: "Send to the Video Generator" refills the form and opens it
+        for name in ("state", "main_tabs", "refresh_form_trigger"):
+            self.request_component(name)
+        from . import inbox
+        inbox.register(self)
+        self.add_custom_js(inbox.MENU_JS)
         self.add_tab(tab_id="video_editor", label="Video Editor", component_constructor=self.create_ui)
         self.register_web_app(WEB_PATH, self.create_web_app)
 
@@ -46,6 +52,12 @@ class VideoEditorPlugin(WAN2GPPlugin):
 
     def post_ui_setup(self, components):
         self._install_h3()
+        try:
+            import os
+            from . import inbox
+            inbox.register(self, os.path.join(self._data_root(), "received"))
+        except Exception as error:
+            print(f"[Video Editor] inbox: {error}")
         return {}
 
     def on_tab_select(self, state):
@@ -53,6 +65,11 @@ class VideoEditorPlugin(WAN2GPPlugin):
             self._host().capture(state)
         except Exception as error:
             print(f"[Video Editor] {error}")
+        try:
+            from . import inbox
+            inbox.drain_state(state, self._host())
+        except Exception as error:
+            print(f"[Video Editor] inbox: {error}")
 
     def _config(self):
         return getattr(self, "server_config", None) or {}
@@ -66,6 +83,22 @@ class VideoEditorPlugin(WAN2GPPlugin):
             'style="width:100%;height:calc(100vh - 150px);min-height:640px;border:0;border-radius:8px;background:#16171b" '
             'allow="fullscreen; autoplay; clipboard-write"></iframe></div>'
         )
+        self._bridge_ui()
+
+    def _bridge_ui(self):
+        """A hidden box the editor writes to after it has changed the Media Generator's settings (Send to the Video
+        Generator): WanGP refills its form from them and switches to its tab."""
+        state, tabs, refresh = (getattr(self, name, None) for name in ("state", "main_tabs", "refresh_form_trigger"))
+        if state is None or tabs is None or refresh is None:
+            print("[Video Editor] Send to the Video Generator isn't available: WanGP didn't hand over its form refresh")
+            return
+        import time
+        bridge = gr.Textbox(visible=False, elem_id="video_editor_bridge", interactive=True)
+
+        def go(_value, state):
+            return str(time.time()), gr.Tabs(selected="media_gen")
+
+        bridge.change(go, inputs=[bridge, state], outputs=[refresh, tabs], show_progress="hidden")
 
     def create_web_app(self):
         from .server import create_app
