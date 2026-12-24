@@ -39,8 +39,9 @@ class NoCacheStaticFiles(StaticFiles):
 
 
 def _safe_name(name, default="Untitled"):
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(name or "")).strip(" .")
-    return name[:120] or default
+    """A name usable as a file name everywhere; a file's extension is kept when it's shortened (a long name used to lose
+    its ".mp4" here, and the upload was then refused as an unsupported file)."""
+    return M.safe_file_name(name, default)
 
 
 class EditorService:
@@ -326,7 +327,7 @@ def create_app(get_config, host=None):
         try:
             folder = os.path.join(service.data_root, "stabilised")
             os.makedirs(folder, exist_ok=True)
-            base = _safe_name(os.path.splitext(os.path.basename(item["path"]))[0], "clip")
+            base = M.fit_bytes(_safe_name(os.path.splitext(os.path.basename(item["path"]))[0], "clip"), 160) or "clip"
             out = os.path.join(folder, f"{base}_stab.mp4")
             n = 1
             while os.path.exists(out):

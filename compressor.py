@@ -653,7 +653,7 @@ def uses_two_pass(settings):
 
 def unique_output_path(folder, source, settings, plan_result):
     stem = os.path.splitext(os.path.basename(source.path))[0]
-    stem = re.sub(r"[^\w\-. \[\]()]+", "_", stem)[:80].strip() or "video"
+    stem = _fit(re.sub(r"[^\w\-. \[\]()]+", "_", stem)[:80].strip()) or "video"
     width, height = plan_result.width, plan_result.height
     tag = {"target": f"{settings.target_size:g}{settings.target_unit}", "vbr": f"{settings.bitrate_kbps:g}k",
            "cbr": f"{settings.bitrate_kbps:g}kcbr", "quality": f"q{settings.quality}"}[settings.mode]
@@ -1429,6 +1429,12 @@ def capped(settings, source):
     return settings, False
 
 
+def _fit(stem):
+    """At most 120 bytes: room for the codec, size and target added to it, within every file system's 255 bytes."""
+    from . import media
+    return media.fit_bytes(stem, 120)
+
+
 def _stem(name):
     stem = os.path.splitext(os.path.basename(str(name or "video")))[0]
-    return re.sub(r"[^\w\-. \[\]()]+", "_", stem)[:80].strip() or "video"
+    return _fit(re.sub(r"[^\w\-. \[\]()]+", "_", stem)[:80].strip()) or "video"

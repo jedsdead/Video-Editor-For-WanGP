@@ -938,7 +938,7 @@ class RegenService:
         os.makedirs(folder_refs, exist_ok=True)
         paths = []
         for n, e in enumerate(entries, 1):
-            stem = os.path.splitext(os.path.basename(e["path"] or e["name"]))[0] or "reference"
+            stem = M.fit_bytes(os.path.splitext(os.path.basename(e["path"] or e["name"]))[0], 120) or "reference"
             if e.get("image") is not None:
                 out = os.path.join(folder_refs, f"{n:02d}_{stem}.png")
                 e["image"].save(out)

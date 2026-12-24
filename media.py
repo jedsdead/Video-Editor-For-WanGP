@@ -1,6 +1,7 @@
 """Media handling: probing, the media registry, preview proxies, thumbnail strips, waveforms and WanGP metadata."""
 
 import hashlib
+import re
 import json
 import math
 import os
@@ -77,6 +78,30 @@ def hw_device_args(family, node):
     if family == "qsv":
         return ["-qsv_device", node]
     return []
+
+
+# --------------------------------------------------------------------------- file names
+
+def fit_bytes(text, max_bytes):
+    """text shortened (at a character boundary) to at most max_bytes in UTF-8, without trailing spaces or dots. Linux and
+    macOS allow 255 bytes in a file name, and a character can take up to 4; Windows counts characters, so bytes are the
+    stricter limit everywhere."""
+    text = str(text or "")
+    raw = text.encode("utf-8")
+    if len(raw) > max_bytes:
+        text = raw[:max_bytes].decode("utf-8", "ignore")
+    return text.rstrip(" .")
+
+
+def safe_file_name(name, default="file", max_bytes=180):
+    """A file name that is valid everywhere: no characters Windows forbids, and short enough for every file system
+    (with room for a "_2" or "_stab" added to it), keeping its extension when it's shortened."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(name or "")).strip(" .")
+    base, ext = os.path.splitext(name)
+    if not re.fullmatch(r"\.[A-Za-z0-9]{1,8}", ext or ""):
+        base, ext = name, ""
+    base = fit_bytes(base, max_bytes - len(ext.encode("utf-8")))
+    return (base + ext) if base else (f"{default}{ext}" if ext else default)
 
 
 def ffmpeg_path():

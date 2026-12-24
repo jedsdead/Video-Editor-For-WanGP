@@ -11,7 +11,8 @@ _cache = {}
 def safe_name(name):
     base = os.path.splitext(os.path.basename(str(name or "")))[0]
     base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", base).strip(" .")
-    return base[:80] or "lut"
+    from .media import fit_bytes
+    return fit_bytes(base[:80], 120) or "lut"
 
 
 def parse_cube(text):
