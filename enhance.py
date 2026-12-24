@@ -108,7 +108,15 @@ class EnhanceService:
             return {"available": False, "reason": f"WanGP's post-processing isn't reachable: {error}"}
         context = getattr(SU, "PARAMETER_UI_LATE_POSTPROCESSING", "late_postprocessing")
 
-        def spatial(choices):
+        def unavailable(check):
+            """WanGP's own check for a method at its default setting: why it can't run on this machine (DLSS 5 needs
+            an NVIDIA RTX card and Windows 11, say), or "" when it can."""
+            try:
+                return str(check() or "")
+            except Exception as error:
+                return str(error)
+
+        def spatial(choices, for_images=False):
             out = []
             for label, method in choices:
                 if not method:
@@ -119,6 +127,7 @@ class EnhanceService:
                     value = SU.build_upsampling_value(method, default if default is not None else 1.0) or method
                     out.append({"method": method, "label": str(label), "ratios": ratios, "default": default,
                                 "image": not SU.validate_postprocessing_spatial_upsampling(value, 1),
+                                "unavailable": unavailable(lambda: SU.validate_postprocessing_spatial_upsampling(value, 1 if for_images else 0)),
                                 "description": str(SU.method_description(method) or ""),
                                 "params": _params(PU, PU.SPATIAL, method, context)})
                 except Exception as error:      # one broken handler shouldn't hide the others
@@ -133,12 +142,14 @@ class EnhanceService:
                 continue
             try:
                 mult = [[str(l), float(s)] for l, s in TU.multiplier_choices_for_method(method)]
-                temporal.append({"method": method, "label": str(label), "ratios": mult,
-                                 "default": TU.default_multiplier_for_method(method) if mult else None,
+                default = TU.default_multiplier_for_method(method) if mult else None
+                value = TU.build_temporal_upsampling_value(method, default if default is not None else 2.0) or method
+                temporal.append({"method": method, "label": str(label), "ratios": mult, "default": default,
+                                 "unavailable": unavailable(lambda: TU.validate_temporal_upsampling(value)),
                                  "params": _params(PU, PU.TEMPORAL, method, context)})
             except Exception as error:
                 print(f"[Video Editor] Enhance: skipped {method}: {error}")
-        self._methods = {"available": True, "spatial": spatial(video_choices), "spatialImage": spatial(image_only), "temporal": temporal}
+        self._methods = {"available": True, "spatial": spatial(video_choices), "spatialImage": spatial(image_only, True), "temporal": temporal}
         return self._methods
 
     # ------------------------------------------------------------------ requests

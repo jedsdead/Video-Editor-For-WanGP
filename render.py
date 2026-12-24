@@ -16,6 +16,7 @@ from . import media as M
 from . import timeline_math as T
 from . import titles as TT
 from . import fx as FX
+from . import gpu as GPU
 from . import afx as AFX
 
 CODECS = {
@@ -46,18 +47,11 @@ HW_CODECS = {
 }
 
 
-def vaapi_device():
-    for index in range(128, 136):
-        path = f"/dev/dri/renderD{index}"
-        if os.path.exists(path):
-            return path
-    return None
-
-
-def hw_codec(encoder, family):
+def hw_codec(encoder, family, node=None):
     """The CODECS entry for a hardware encoder: input options (before -i), output options, and a quality function
-    mapping the export's CRF-like quality (lower is better) to the encoder's own constant-quality options."""
-    pre, video = [], ["-c:v", encoder]
+    mapping the export's CRF-like quality (lower is better) to the encoder's own constant-quality options. node: the
+    render device a VAAPI or Quick Sync encoder runs on (Linux), as detect_hw_codecs found it."""
+    pre, video = M.hw_device_args(family, node), ["-c:v", encoder]
     if family == "nvenc":
         video += ["-preset", "p5", "-tune", "hq", "-pix_fmt", "yuv420p"]
         quality = lambda q: ["-rc", "vbr", "-cq", str(q), "-b:v", "0"]
@@ -71,8 +65,6 @@ def hw_codec(encoder, family):
         video += ["-preset", "medium", "-pix_fmt", "nv12"]
         quality = lambda q: ["-global_quality", str(max(1, q))]
     elif family == "vaapi":
-        device = vaapi_device()
-        pre = ["-vaapi_device", device] if device else []
         video += ["-vf", "format=nv12,hwupload"]
         quality = lambda q: ["-rc_mode", "CQP", "-qp", str(q)]
     else:   # videotoolbox: 1-100, higher is better
@@ -100,16 +92,18 @@ def detect_hw_codecs():
         # SVT-AV1 is a software encoder, but not every ffmpeg build has it
         sw_missing = [key for key, c in CODECS.items() if c.get("sw") and f" {c['sw']} " not in listing]
         for encoder, (_, family) in HW_CODECS.items():
-            if f" {encoder} " not in listing or (family == "vaapi" and vaapi_device() is None):
+            if f" {encoder} " not in listing:
                 continue
-            codec = hw_codec(encoder, family)
-            args = [M.ffmpeg_path(), "-hide_banner", "-v", "error", *codec["pre"], "-f", "lavfi", "-i", "testsrc2=s=256x256:r=24:d=0.25",
-                    *codec["video"], *codec["quality"](20), "-frames:v", "4", "-f", "null", "-"]
-            try:
-                if M.run(args, timeout=45).returncode == 0:
-                    found[encoder] = codec
-            except Exception:
-                pass
+            for node in M.hw_device_candidates(family):         # the first device it works on (several GPUs, Linux)
+                codec = hw_codec(encoder, family, node)
+                args = [M.ffmpeg_path(), "-hide_banner", "-v", "error", *codec["pre"], "-f", "lavfi", "-i", "testsrc2=s=256x256:r=24:d=0.25",
+                        *codec["video"], *codec["quality"](20), "-frames:v", "4", "-f", "null", "-"]
+                try:
+                    if M.run(args, timeout=45).returncode == 0:
+                        found[encoder] = codec
+                        break
+                except Exception:
+                    pass
         # keep the menu order: software first, then the working hardware encoders, then ProRes and the rest
         items = list(CODECS.items())
         items = [kv for kv in items if kv[0] not in sw_missing]
@@ -941,7 +935,7 @@ class ExportJob:
     # ----------------------------------------------------------------- video
     def _render_video(self, tl, start, frames, encoder, opts):
         import torch
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = GPU.device()
         comp = Compositor(tl.width, tl.height, device)
         effects = FX.Effects(device)
         default_interp = opts.get("interpolation") or "blend"

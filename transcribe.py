@@ -12,6 +12,7 @@ import subprocess
 import uuid
 
 from . import media as M
+from . import gpu as GPU
 
 
 def _engine():
@@ -64,7 +65,7 @@ def transcribe(ranges, cache_dir, temp_dir, *, model=None, language=None, progre
     if not todo:
         return out
     import torch
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = GPU.device()
     name = model or engine.whisper_model_name()
     progress(0.02, f"Loading Whisper {name}")
     whisper_model = engine.load_whisper(name, torch.device(device))
@@ -103,10 +104,6 @@ def transcribe(ranges, cache_dir, temp_dir, *, model=None, language=None, progre
             out[r["key"]] = entry
     finally:
         del whisper_model
-        try:
-            if device == "cuda":
-                torch.cuda.empty_cache()
-        except Exception:                                          # noqa: BLE001
-            pass
+        GPU.empty_cache()
     progress(1.0, "Done")
     return out

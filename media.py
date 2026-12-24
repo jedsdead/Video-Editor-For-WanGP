@@ -33,6 +33,52 @@ def _binary(name):
     return shutil.which(name + (".exe" if os.name == "nt" else "")) or shutil.which(name) or name
 
 
+# --------------------------------------------------------------------------- hardware encoder devices
+
+def render_nodes():
+    """The GPU render nodes on Linux (/dev/dri/renderD128...), in order; none on Windows and macOS."""
+    if os.name == "nt":
+        return []
+    import glob
+    import re
+    return sorted(glob.glob("/dev/dri/renderD*"), key=lambda p: int(re.sub(r"\D", "", os.path.basename(p)) or 0))
+
+
+def _vendor(node):
+    try:
+        with open(f"/sys/class/drm/{os.path.basename(node)}/device/vendor", encoding="ascii") as f:
+            return f.read().strip().lower()
+    except OSError:
+        return ""
+
+
+def hw_device_candidates(family):
+    """The devices to try a VAAPI or Quick Sync encoder on, in order (None: ffmpeg's own default). A machine can have
+    several GPUs (an Intel CPU's graphics and an Arc card, or an NVIDIA card beside them) and the first render node isn't
+    always one that encodes, so each is tried. VE_RENDER_DEVICE (a node such as /dev/dri/renderD129) picks one."""
+    if family not in ("vaapi", "qsv") or os.name == "nt":
+        return [None]
+    override = os.environ.get("VE_RENDER_DEVICE", "").strip()
+    if override:
+        return [override]
+    nodes = render_nodes()
+    if family == "vaapi":
+        return nodes
+    intel = [n for n in nodes if _vendor(n) == "0x8086"]          # Quick Sync is Intel only
+    return intel + [None]
+
+
+def hw_device_args(family, node):
+    """ffmpeg options (before -i) that put a VAAPI or Quick Sync encoder on one device."""
+    if not node:
+        return []
+    if family == "vaapi":
+        return ["-vaapi_device", node]
+    if family == "qsv":
+        return ["-qsv_device", node]
+    return []
+
+
 def ffmpeg_path():
     return _binary("ffmpeg")
 

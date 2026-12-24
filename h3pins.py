@@ -928,24 +928,18 @@ def _encode_pin(pipeline, video, **kwargs):
         _log("out of GPU memory encoding a pin: freeing memory and trying again")
     import gc
     gc.collect()
-    try:
-        torch.cuda.empty_cache()
-        torch.cuda.ipc_collect()
-    except Exception:                                              # noqa: BLE001
-        pass
+    from . import gpu as GPU
+    GPU.empty_cache()
     try:
         return pipeline._encode_video(video, **kwargs)
     except Exception as error:
         if not oom(error):
             raise
-        free = total = None
-        try:
-            free, total = torch.cuda.mem_get_info()
-        except Exception:                                          # noqa: BLE001
-            pass
+        info = GPU.mem_get_info()
+        free, total = info if info else (None, None)
         held = ""
         if free is not None:
-            used_here = torch.cuda.memory_reserved() / 2**30
+            used_here = GPU.memory_reserved() / 2**30
             held = (f" The card had {free / 2**30:.1f} of {total / 2**30:.1f} GB free and WanGP held {used_here:.1f} GB"
                     + (", so something else is using the GPU (often a WanGP process left over from a restart: check Task Manager)" if (total - free) / 2**30 - used_here > 2 else "") + ".")
         message = f"Out of GPU memory encoding the frames this run continues from.{held}"

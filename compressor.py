@@ -160,13 +160,17 @@ def available_codecs():
         if not re.search(rf"\s{re.escape(codec.encoder)}\s", listing):
             continue
         if codec.hardware:
-            if codec.family == "vaapi" and vaapi_device() is None:
-                continue
-            try:
-                works = _test_encode(codec, "vbr")
-            except Exception:
-                works = False
+            works = False
+            for node in hw_device_candidates(codec.family):     # the first device it works on (several GPUs, Linux)
+                _hw_node[codec.encoder] = node
+                try:
+                    works = _test_encode(codec, "vbr")
+                except Exception:
+                    works = False
+                if works:
+                    break
             if not works:
+                _hw_node.pop(codec.encoder, None)
                 continue
             if "quality" in codec.modes and codec.family in ("videotoolbox", "qsv") and not _safe_test(codec, "quality"):
                 # VideoToolbox constant quality is Apple Silicon only; some Quick Sync drivers lack ICQ.
@@ -178,12 +182,17 @@ def available_codecs():
     return found
 
 
-def vaapi_device():
-    for index in range(128, 136):
-        path = f"/dev/dri/renderD{index}"
-        if os.path.exists(path):
-            return path
-    return None
+_hw_node = {}        # encoder -> the render device it was found working on (VAAPI / Quick Sync on Linux)
+
+
+def hw_device_candidates(family):
+    from . import media
+    return media.hw_device_candidates(family)
+
+
+def hw_device_args(family, node):
+    from . import media
+    return media.hw_device_args(family, node)
 
 
 def _safe_test(codec, mode):
@@ -348,10 +357,7 @@ def _audio_plan(source, settings):
 
 def _hw_input_args(codec):
     """Options that must come before -i (VAAPI needs its render device)."""
-    if codec.family == "vaapi":
-        device = vaapi_device()
-        return ["-vaapi_device", device] if device else []
-    return []
+    return hw_device_args(codec.family, _hw_node.get(codec.encoder))
 
 
 def _filters(source, settings, codec=None):

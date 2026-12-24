@@ -187,14 +187,19 @@ class EnhanceWindow {
     box.replaceChildren();
     if (!list.length) { if (kind === "spatial") box.append(el("div.dim", {}, "WanGP offers no upscaler here.")); return; }
     const v = this.values[kind];
-    const def = list.find(m => m.method === v.method);
+    const def = list.find(m => m.method === v.method && !m.unavailable);
     if (!def) v.method = "";
     const sel = el("select", { onchange: () => { v.method = sel.value; v.scale = null; this.changed(); this.slot(kind); } },
-      el("option", { value: "" }, "None"), list.map(m => el("option", { value: m.method }, m.label)));
+      el("option", { value: "" }, "None"),
+      list.map(m => el("option", { value: m.method, disabled: !!m.unavailable, title: m.unavailable || m.description || "" },
+        m.unavailable ? `${m.label} (unavailable here)` : m.label)));
     sel.value = v.method || "";
     box.append(el("div.field.wide", {}, el("label", {}, "Method"), sel));
+    const off = list.filter(m => m.unavailable);
+    if (off.length) box.append(el("div.en-desc.dim", { title: off.map(m => `${m.label}: ${m.unavailable}`).join("\n") },
+      `${off.length} can't run on this machine (hover for why)`));
     if (!def) return;
-    if (def.description) box.append(el("div.en-desc.dim", {}, def.description));
+    if (def?.description) box.append(el("div.en-desc.dim", {}, def.description));
     if (def.ratios?.length) {
       if (v.scale == null || !def.ratios.some(r => r[1] === v.scale)) v.scale = def.default ?? def.ratios[0][1];
       const rs = el("select", { onchange: () => { v.scale = parseFloat(rs.value); this.changed(); } }, def.ratios.map(([l, s]) => el("option", { value: s }, l)));
@@ -253,7 +258,7 @@ class EnhanceWindow {
   request() {
     const one = (kind) => {
       const v = this.values[kind];
-      if (!v.method || !(kind === "spatial" ? this.spatialList : this.temporalList).some(m => m.method === v.method)) return null;
+      if (!v.method || !(kind === "spatial" ? this.spatialList : this.temporalList).some(m => m.method === v.method && !m.unavailable)) return null;
       return { method: v.method, scale: v.scale, params: (v.params || {})[v.method] || {} };
     };
     return { spatial: one("spatial"), temporal: one("temporal") };

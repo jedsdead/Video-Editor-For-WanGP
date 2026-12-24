@@ -82,8 +82,8 @@ def create_app(get_config, host=None):
     @app.get("/api/status")
     def status():
         try:
-            import torch
-            device = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
+            from . import gpu as GPU
+            device = GPU.name()
         except Exception:
             device = "unavailable"
         rife = False
