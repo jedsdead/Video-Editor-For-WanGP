@@ -193,6 +193,74 @@ def _srt_cues(text):
     return out
 
 
+def _paths(value):
+    out = []
+    for x in value if isinstance(value, list) else [value]:
+        if isinstance(x, dict):
+            x = x.get("path") or x.get("image") or x.get("file")
+        if isinstance(x, str) and x:
+            out.append(x)
+    return out
+
+
+def mod_rows(member):
+    """A Showrunner cast member's RefMods (Showrunner Refmods Integration's fields) as Refmods Studio rows."""
+    rows = []
+    for key, video in (("refmod", False), ("refmod_video", True), ("refmod_audio", False)):
+        m = member.get(key)
+        if not isinstance(m, dict) or not m.get("mod"):
+            continue
+        try:
+            strength = float(m.get("strength", 1.0))
+        except (TypeError, ValueError):
+            strength = 1.0
+        row = {"mod": str(m["mod"]), "strength": strength, "as_video": video, "use_audio": m.get("use_audio", True) is not False}
+        if m.get("sheet") and not video:
+            row["send_as"] = "sheet"
+        rows.append(row)
+    return rows
+
+
+def read_cast(doc, reg):
+    """The production's cast: [{id, name, role, desc, pictures: [item], voice: [item], refmods: [row]}]."""
+    out = []
+    for c in doc.get("cast") or []:
+        if not isinstance(c, dict) or not c.get("id"):
+            continue
+        pics = [m for m in (reg(p) for p in _paths(c.get("master")) + _paths(c.get("images"))) if m]
+        seen, pictures = set(), []
+        for m in pics:
+            if m["id"] not in seen:
+                seen.add(m["id"]); pictures.append(m)
+        voice = [m for m in (reg(p) for p in _paths(c.get("voice"))) if m]
+        desc = str(c.get("description") or "").strip()
+        out.append({"id": c["id"], "name": str(c.get("name") or "").strip() or "Unnamed", "role": str(c.get("role") or ""),
+                    # ("A woman in her mid 30's…" reads after "Elizabeth, " as "a woman…")
+                    "desc": desc[0].lower() + desc[1:] if desc.split(" ", 1)[0] in ("A", "An", "The") else desc,
+                    "pictures": pictures, "voice": voice[:1], "refmods": mod_rows(c)})
+    return out
+
+
+def read_cast_only(pid, register, root=None):
+    root = os.path.abspath(root or productions_root())
+    doc = read_document(root, pid)
+    folder = os.path.join(root, pid)
+    media = {}
+
+    def reg(path):
+        p = _resolve(folder, path)
+        if not p or not os.path.isfile(p):
+            return None
+        if p not in media:
+            try:
+                media[p] = register(p)
+            except Exception:
+                media[p] = None
+        return media[p]
+    cast = read_cast(doc, reg)
+    return {"id": pid, "title": doc.get("title") or pid, "cast": cast, "media": {i["id"]: i for i in media.values() if i}}
+
+
 def read(pid, register, root=None):
     """The production as the page builds a timeline from it. register(path) -> the media registry's public item."""
     root = os.path.abspath(root or productions_root())
@@ -233,6 +301,7 @@ def read(pid, register, root=None):
         t = when[shot["id"]]
         take = chosen(shot)
         entry = {"id": shot["id"], "title": shot.get("title") or "", "notes": shot.get("notes") or "", "start": t["start_s"], "dur": t["duration_s"],
+                 "cast": [str(x) for x in shot.get("cast") or [] if x],
                  "transition": shot.get("transition") or {"type": "cut"}, "sound": shot.get("sound", True) is not False, "speed": speed_of(shot, take),
                  "prompt": str(((shot.get("generation") or {}).get("settings") or {}).get("prompt") or shot.get("intent") or ""), "take": None, "takes": []}
         if take is not None:
@@ -302,6 +371,7 @@ def read(pid, register, root=None):
                 pass
         cues.extend(these)
         break                     # the first subtitle track (one language)
-    return {"id": pid, "title": doc.get("title") or pid, "revision": doc.get("revision"), "fps": _fps(doc), "songDriven": song_driven,
+    cast = read_cast(doc, reg)
+    return {"id": pid, "title": doc.get("title") or pid, "revision": doc.get("revision"), "fps": _fps(doc), "songDriven": song_driven, "cast": cast,
             "audioMode": edit.get("audio_mode", "clips"), "shots": shots, "song": song, "tracks": tracks, "overlays": overlays, "subtitles": cues,
             "notes": notes, "exact": sr is not None, "media": {item["id"]: item for item in media.values() if item}}

@@ -9,6 +9,7 @@ import * as M from "./model.js";
 import { P, bus } from "./model.js";
 import { el, modal, toast, api, uid } from "./util.js";
 import { addCaption } from "./captions.js";
+import { mergeShowrunnerCast } from "./cast.js";
 
 const TRANSITION = { crossfade: "dissolve", fade_black: "dip", fade_white: "dip_white" };
 
@@ -35,7 +36,8 @@ export async function openShowrunnerImport() {
     try {
       const res = await api(`api/showrunner/production/${encodeURIComponent(pick)}`);
       const r = buildFromProduction(res);
-      toast(`Opened “${res.title}” as a new timeline: ${r.clips} clip${r.clips === 1 ? "" : "s"}${r.blocks ? `, ${r.blocks} block${r.blocks === 1 ? "" : "s"} to generate` : ""}`, "info", 6000);
+      const nc = (r.cast?.added.length || 0) + (r.cast?.updated.length || 0);
+      toast(`Opened “${res.title}” as a new timeline: ${r.clips} clip${r.clips === 1 ? "" : "s"}${r.blocks ? `, ${r.blocks} block${r.blocks === 1 ? "" : "s"} to generate` : ""}${nc ? `, ${nc} cast member${nc === 1 ? "" : "s"}` : ""}`, "info", 6000);
       if (res.notes?.length) toast(res.notes.join(" · "), "warn", 9000);
       if (r.size && (r.size[0] !== P().settings.width || r.size[1] !== P().settings.height))
         toast(`The shots are ${r.size[0]}×${r.size[1]} and the project is ${P().settings.width}×${P().settings.height}: change it in the Inspector's Project settings if you want them to fill the frame`, "warn", 10000);
@@ -72,6 +74,8 @@ function placeShot(sh, vTrack, aTrack, start, end, cutIn, res) {
   }
   clip.name = sh.title || item.name;
   clip.sr = { production: res.id, shot: sh.id, take: t.id };
+  const who = castIds(sh, res);
+  if (who.length) clip.cast = who;
   const sound = made[1];
   if (sound && (!sh.sound || res.audioMode === "song")) sound.disabled = true;
   P().clips.push(...made);
@@ -85,6 +89,11 @@ function placeShot(sh, vTrack, aTrack, start, end, cutIn, res) {
   return clip;
 }
 
+// the project's members for a shot's Showrunner cast (mergeShowrunnerCast fills res.castIds)
+function castIds(sh, res) {
+  return (sh.cast || []).map(id => res.castIds?.[id]).filter(Boolean);
+}
+
 function otherTake(clip, o, n) {
   const item = P().media[o.mediaId] || {};
   const length = Math.max(M.frameDur(), Math.min(clip.out - clip.in, Math.max(0, (o.length || item.duration || 0) - clip.in) || clip.out - clip.in));
@@ -96,12 +105,14 @@ function blockFor(sh, vTrack, start, dur, res) {
   const b = M.addBlock(vTrack, start, { prompt: sh.prompt || "", seconds: dur, cont: false, name: sh.title || null,
     refs: (sh.refs || []).map(m => ({ mediaId: m.id, t: 0, name: m.name })), audio: (sh.audio || []).map(m => ({ mediaId: m.id, name: m.name })), audioMode: sh.audio?.length ? "reference" : null });
   if (sh.settings) b.block.settings = sh.settings;
+  const who = castIds(sh, res);
+  if (who.length) b.block.cast = who;
   b.sr = { production: res.id, shot: sh.id, take: null, prompt: sh.prompt || "" };
   return b;
 }
 
 export function buildFromProduction(res) {
-  let clips = 0, blocks = 0, size = null;
+  let clips = 0, blocks = 0, size = null, castReport = null;
   M.edit("Import Showrunner production", () => {
     for (const item of collectMedia(res)) M.registerMedia(item);
     const s = P().settings;
@@ -114,6 +125,8 @@ export function buildFromProduction(res) {
     let name = res.title, k = 1;
     while (taken.has(name)) name = `${res.title} (${++k})`;
     M.newTimeline(name);
+    castReport = mergeShowrunnerCast(res);
+    res.castIds = castReport.ids;
     P().tracks = [];
     const v1 = M.addTrack("video", false); v1.name = "Shots";
     const a1 = M.addTrack("audio", false); a1.name = "Shot sound";
@@ -172,7 +185,8 @@ export function buildFromProduction(res) {
     M.validateTransitions();
   });
   bus.emit("project");
-  return { clips, blocks, size };
+  bus.emit("cast");
+  return { clips, blocks, size, cast: castReport };
 }
 
 function collectMedia(res) {
@@ -196,9 +210,13 @@ export async function refreshFromShowrunner() {
     report.shot.length ? `Shot since the import (block replaced by the clip): ${report.shot.join(", ")}` : null,
     report.added.length ? `New shots, added at the end: ${report.added.join(", ")}` : null,
     report.blocksUpdated ? `${report.blocksUpdated} block${report.blocksUpdated === 1 ? "" : "s"} got the shot's new prompt or settings` : null,
+    report.cast?.added.length ? `New cast: ${report.cast.added.join(", ")}` : null,
+    report.cast?.updated.length ? `Cast updated: ${report.cast.updated.join(", ")}` : null,
+    report.castShots ? `Who's in ${report.castShots} shot${report.castShots === 1 ? "" : "s"} changed` : null,
   ].filter(Boolean);
   const left = [
     report.removed.length ? `No longer in the production's cut (left on the timeline): ${report.removed.join(", ")}` : null,
+    report.cast?.kept.length ? `Changed in Showrunner but edited here, so your version is kept: ${report.cast.kept.join(", ")}` : null,
     report.moved ? `${report.moved} shot${report.moved === 1 ? "" : "s"} moved or changed length in Showrunner: the timeline keeps your edit` : null,
   ].filter(Boolean);
   if (!lines.length && !left.length) { toast(`“${res.title}” is up to date`); return; }
@@ -210,9 +228,11 @@ export async function refreshFromShowrunner() {
 }
 
 export function applyRefresh(res) {
-  const report = { newTakes: [], extraTakes: 0, shot: [], added: [], removed: [], moved: 0, blocksUpdated: 0 };
+  const report = { newTakes: [], extraTakes: 0, shot: [], added: [], removed: [], moved: 0, blocksUpdated: 0, cast: null, castShots: 0 };
   M.edit("Refresh from Showrunner", () => {
     for (const item of collectMedia(res)) M.registerMedia(item);
+    report.cast = mergeShowrunnerCast(res);
+    res.castIds = report.cast.ids;
     const ofShot = (id) => P().clips.filter(c => c.sr?.shot === id && M.trackKind(c.trackId) === "video");
     const mine = new Set(P().clips.filter(c => c.sr && M.trackKind(c.trackId) === "video").map(c => c.sr.shot));
     const label = (sh, i) => sh.title || `shot ${i + 1}`;
@@ -277,6 +297,16 @@ export function applyRefresh(res) {
         report.added.push(label(sh, i));
       }
     });
+    // who's in each shot, as Showrunner has it now
+    for (const sh of res.shots) {
+      const who = castIds(sh, res);
+      for (const c of ofShot(sh.id)) {
+        const cur = c.block ? c.block.cast || [] : c.cast || [];
+        if (JSON.stringify(cur) === JSON.stringify(who)) continue;
+        if (c.block) { if (who.length) c.block.cast = who; else delete c.block.cast; } else if (who.length) c.cast = who; else delete c.cast;
+        report.castShots++;
+      }
+    }
     const now = new Set(res.shots.map(s => s.id));
     const gone = P().clips.filter(c => c.sr && M.trackKind(c.trackId) === "video" && !now.has(c.sr.shot));
     report.removed = [...new Set(gone.map(c => c.name.replace(/^To generate · /, "")))];

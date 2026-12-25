@@ -8,6 +8,7 @@ import { el, modal, toast } from "./util.js";
 import { openGenerate, pinProblem } from "./gendialog.js";
 import { ImagePick, RefsField, AudioRefsField } from "./imagepick.js";
 import { RefModsField } from "./refmodspick.js";
+import { CastPicker, castFill, withoutCast } from "./cast.js";
 import { EnhanceButton } from "./promptenhance.js";
 import { loadSource } from "./genpresets.js";
 
@@ -39,12 +40,22 @@ export function blockDialog(app, { trackId, t, block = null } = {}) {
   refmodsField.ready.then(() => { refmodsRow.hidden = !refmodsField.available && !refmodsField.items.length; });
   // (the pickers' "put back the settings'" buttons and notes are about one run; a block has its own wording below)
   for (const x of [refsField.reset, refsField.note, audioField.reset, audioField.note, refmodsField.reset]) x.style.display = "none";
+  // who's in it: the cast members' pictures, voices and RefMods go first in the fields below
+  const castPick = new CastPicker({ refsField, audioField, refmodsField, prompt,
+    offsets: () => ({ pictureOffset: (endPick.ref ? 1 : 0) + (startPick.ref && !(cont.checked && b && M.blockLead(b)) ? 1 : 0) }) });
+  if (b?.block.cast?.length) {
+    castPick.set(b.block.cast);
+    castPick.locked = !!b.block.castLocked;
+    // the saved fields hold only what was added by hand: put the cast's back in front (unless they were sent in order)
+    if (!castPick.locked) castPick.apply(); else castPick.render();
+  }
   const keepNote = (text) => el("div.dim.small", { style: { marginTop: "4px" } }, text);
   modal({ title: b ? "Block to generate" : "Add a block to generate", body: el("div", {},
       el("div.dim.small", { style: { marginBottom: "8px" } }, "A shot planned here and generated later (right-click it → Generate, or Generate all blocks). It shows as a slate in the viewer and isn't exported. The generation's settings (model, steps, preset…) come from the Generate page as usual; references, voice and RefMods given here are used for this block."),
       el("div.field.wide", {}, el("label", {}, "Length"), el("div", { style: { display: "flex", gap: "6px", alignItems: "center" } }, secs, el("span.dim", {}, "seconds of new footage"))),
       el("div.field.wide", {}, el("label", {}, "Continue"), el("label", { style: { display: "flex", gap: "6px", alignItems: "center", color: "inherit" } }, cont,
         "Continue out of the clip before it, when it starts where that clip ends (otherwise a new shot)")),
+      el("div.field.wide", {}, el("label", {}, "Cast"), castPick.node),
       el("div.field.wide", {}, el("label", {}, "End image"), el("div", {}, endPick.node, el("div.dim.small", {}, "The picture the shot lands on (its last frame). Needs a model that takes end images (H3 FL2VA or Ref2VA)."))),
       startRow,
       el("div.field.wide", {}, el("label", {}, "References"), el("div", {}, refsField.node,
@@ -53,13 +64,24 @@ export function blockDialog(app, { trackId, t, block = null } = {}) {
         keepNote("Voice samples named in the prompt as <Audio 1>…, or a soundtrack. None: the generation's settings decide."))),
       refmodsRow,
       el("div.field.wide", {}, el("label", {}, "Prompt"), el("div", {}, prompt,
-        new EnhanceButton(prompt, () => ({ preset: loadSource().startsWith("preset:") ? loadSource().slice(7) : null, seconds: +secs.value || 5 })).node))),
+        new EnhanceButton(prompt, () => ({ preset: loadSource().startsWith("preset:") ? loadSource().slice(7) : null, seconds: +secs.value || 5,
+          inline: b?.block.settings || null,
+          // what the block will show the model (empty fields: the generation's settings decide, so theirs are read)
+          refImages: refsField.items.length ? refsField.items.map(r => r.mediaId ? { mediaId: r.mediaId, t: r.t || 0, name: r.name } : { path: r.path, name: r.name }) : null,
+          endImage: endPick.ref || null, startImage: startPick.ref || null,
+          refmods: refmodsField.items.length ? refmodsField.items.filter(i => i.on && i.strength > 0).map(i => i.row) : null })).node))),
     buttons: ["spacer", { label: "Cancel" }, { label: b ? "Save" : "Add block", primary: true, action: () => {
+      // (the cast's own pictures, voices and RefMods aren't stored on the block: they're taken from the cast when it's
+      // generated, so a change to a member reaches every shot they're in)
+      const own = (list) => list.filter(x => !x.cast);
+      const ownRefs = own(refsField.items), ownAudio = own(audioField.items);
+      const ownMods = refmodsField.edited ? own(refmodsField.items).filter(i => i.on && i.strength > 0).map(i => { const r = { ...i.row, strength: i.strength }; delete r.on; return r; }) : null;
       const v = { prompt: prompt.value, seconds: Math.max(0.5, +secs.value || 5), cont: cont.checked, endImage: endPick.ref, startImage: startPick.ref,
-        refs: refsField.items.length ? refsField.items.map(r => r.mediaId ? { mediaId: r.mediaId, t: r.t || 0, name: r.name } : { path: r.path, name: r.name }) : null,
-        audio: audioField.items.length ? audioField.items.map(a => a.mediaId ? { mediaId: a.mediaId, name: a.name } : { path: a.path, name: a.name }) : null,
+        cast: castPick.value, castLocked: !!(castPick.locked && castPick.value.length),
+        refs: ownRefs.length ? ownRefs.map(r => r.mediaId ? { mediaId: r.mediaId, t: r.t || 0, name: r.name } : { path: r.path, name: r.name }) : null,
+        audio: ownAudio.length ? ownAudio.map(a => a.mediaId ? { mediaId: a.mediaId, name: a.name } : { path: a.path, name: a.name }) : null,
         audioMode: audioField.items.length ? audioField.mode : null,
-        refmods: refmodsField.edited ? refmodsField.value : (b?.block.refmods ?? null),
+        refmods: refmodsField.edited ? (ownMods.length || !refmodsField.items.some(x => x.cast) ? ownMods : null) : (b?.block.refmods ?? null),
         refmodOptions: refmodsField.edited ? refmodsField.options : (b?.block.refmodOptions ?? null) };
       if (b) M.edit("Edit block", () => M.updateBlock(b.id, v));
       else {
@@ -89,9 +111,15 @@ export function generateBlock(app, block) {
 
 // A block's pictures for its generation: the end image always, the start image only for a new shot.
 function blockImages(b, plan) {
+  // the cast's pictures, voices and RefMods (as they are now) in front of the block's own
+  // (a block whose pictures were sent in their prompt's order keeps them as they are)
+  const fill = castFill(b.block.castLocked ? [] : b.block.cast || []);
+  const refs = [...fill.refs, ...withoutCast(b.block.refs || [], fill.refs)], audio = [...fill.audio, ...withoutCast(b.block.audio || [], fill.audio)];
+  const castRows = fill.rows.map(x => ({ ...x.row, strength: x.strength, cast: x.cast }));
+  const refmods = castRows.length ? [...castRows, ...withoutCast(b.block.refmods || [], fill.rows)] : (b.block.refmods ?? null);
   return { endImage: b.block.endImage || null, startImage: plan.mode === "new" ? b.block.startImage || null : null,
-           refs: b.block.refs || null, audio: b.block.audio || null, audioMode: b.block.audioMode || null,
-           refmods: b.block.refmods ?? null, refmodOptions: b.block.refmodOptions || null,
+           refs: refs.length ? refs : null, audio: audio.length ? audio : null, audioMode: b.block.audioMode || (fill.audio.length ? "reference" : null),
+           refmods, refmodOptions: b.block.refmodOptions || null, cast: b.block.cast || null, castLocked: !!b.block.castLocked,
            shotSettings: b.block.settings || null };
 }
 

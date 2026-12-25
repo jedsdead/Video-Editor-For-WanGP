@@ -116,14 +116,51 @@ async function addSentBlock(app, b) {
   const v1 = M.primaryId();
   const gap = M.gapAt(v1, state.playhead);
   const at = gap ? state.playhead : M.timelineEnd();
-  let made = null;
+  let made = null, castNote = "";
   M.edit("Block from Refmods Studio", () => {
-    made = M.addBlock(v1, at, { prompt: b.prompt, seconds: b.seconds || 5, refs, audio, refmods: b.refmods, refmodOptions: b.refmodOptions, name: b.name });
+    const castIds = b.cast?.length ? (() => { const r = mergeSentCast(b.cast, refs, audio, b.refmods || []); castNote = r.note; return r.ids; })() : null;
+    made = M.addBlock(v1, at, { prompt: b.prompt, seconds: b.seconds || 5, refs, audio, refmods: b.refmods, refmodOptions: b.refmodOptions, name: b.name, cast: castIds });
+    // the prompt's labels follow the order the pictures were sent in: keep that order (picking cast again unlocks it)
+    if (made && castIds?.length) made.block.castLocked = true;
     if (P().magnetic) M.pack?.();
   });
+  if (castNote) bus.emit("cast");
   if (made) M.select([made.id]);
   bus.emit("media");
-  toast(`Block from Refmods Studio${b.name ? ` (“${b.name}”)` : ""} added at ${timecode(made?.start ?? at, M.fps())}: right-click it → Generate when you're ready`, "info", 6000);
+  toast(`Block from Refmods Studio${b.name ? ` (“${b.name}”)` : ""} added at ${timecode(made?.start ?? at, M.fps())}${castNote ? ` · ${castNote}` : ""}: right-click it → Generate when you're ready`, "info", 7000);
+}
+
+// The cast Prompt Builder sent with a block, into the project's: a member of the same name that came from Prompt
+// Builder is updated (unless it was changed here); one of the same name from elsewhere is used as it is; others are
+// added. Returns {ids (in <Subject N> order), note}.
+function mergeSentCast(cast, refs, audio, rows) {
+  const ids = [], added = [], updated = [];
+  for (const c of cast) {
+    // an unnamed subject (Prompt Builder sends it as "Subject N") isn't a character to keep: matching it by name would
+    // make every prompt's first unnamed subject the same member. Its pictures stay in the block all the same.
+    if (/^subject\s*\d+$/i.test(String(c.name || "").trim())) continue;
+    const fields = { name: c.name, desc: c.description || "", kind: c.kind || "Character",
+      pictures: (c.pictures || []).map(i => refs[i]).filter(Boolean).map(r => ({ ...r })),
+      voice: (c.voice || []).map(i => audio[i]).filter(Boolean).map(r => ({ ...r })),
+      refmods: (c.refmods || []).map(i => rows[i]).filter(Boolean).map(r => ({ ...r })) };
+    if (!fields.refmods.length) fields.refmods = null;
+    if (c.definition) fields.definition = c.definition;
+    if (c.subject) fields.pb = c.subject;
+    const same = M.castList().find(m => M.memberName(m).toLowerCase() === c.name.toLowerCase());
+    if (!same) {
+      const m = M.addMember({ ...fields, source: { kind: "promptbuilder", title: c.name } });
+      ids.push(m.id); added.push(c.name);
+      continue;
+    }
+    ids.push(same.id);
+    if (same.source?.kind === "promptbuilder" && !same.edited) {
+      const before = JSON.stringify(same);
+      Object.assign(same, fields);
+      if (JSON.stringify(same) !== before) updated.push(c.name);
+    }
+  }
+  const note = [added.length ? `cast added: ${added.join(", ")}` : "", updated.length ? `cast updated: ${updated.join(", ")}` : ""].filter(Boolean).join(" · ");
+  return { ids, note };
 }
 
 export function startInbox(app) {

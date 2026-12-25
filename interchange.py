@@ -269,14 +269,22 @@ def used_media_ids(project):
         out = set()
         for c in clips or []:
             out.add(c.get("mediaId"))
+            block = c.get("block") or {}
             for key in ("startImage", "endImage"):           # a block's start / end image
-                ref = (c.get("block") or {}).get(key) or {}
+                ref = block.get(key) or {}
                 if ref.get("mediaId"):
+                    out.add(ref["mediaId"])
+            for ref in (block.get("refs") or []) + (block.get("audio") or []):     # its own references and voices
+                if isinstance(ref, dict) and ref.get("mediaId"):
                     out.add(ref["mediaId"])
         return out
     ids = of(project.get("clips"))
     for t in project.get("timelines") or []:
         ids |= of((t.get("data") or {}).get("clips"))
+    for m in project.get("cast") or []:                      # the cast's pictures and voices
+        for ref in (m.get("pictures") or []) + (m.get("voice") or []):
+            if isinstance(ref, dict) and ref.get("mediaId"):
+                ids.add(ref["mediaId"])
     media = project.get("media") or {}
     return [i for i in ids if i in media and media[i].get("path") and not media[i].get("generator")]
 

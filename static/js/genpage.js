@@ -8,6 +8,7 @@ import { el, toast, debounce } from "./util.js";
 import { RefsField } from "./imagepick.js";
 import { EnhanceButton } from "./promptenhance.js";
 import { openGenerate, sides, MODE_LABEL } from "./gendialog.js";
+import { genSizeNode } from "./finalrender.js";
 import { SettingsSource } from "./genpresets.js";
 import { api } from "./util.js";
 
@@ -88,7 +89,8 @@ export class GeneratePage {
     };
     this.mount({ label: "Make a picture", what: "A still from one of WanGP's image models (Flux, Qwen Image, Z-Image…), for start and end images, references or the timeline.",
       strip: el("div"), left: [refsSec, el("div.dim.small.gp-hint", {}, "Models that edit or compose pictures (Qwen Image Edit, Flux Kontext…) take reference pictures: name them in the prompt as <Picture 1>, <Picture 2>…")],
-      center: [prompt, new EnhanceButton(prompt, () => ({ modelType: info?.model?.type, preset: source.value.preset })).node, checksRow, error],
+      center: [prompt, new EnhanceButton(prompt, () => ({ modelType: info?.model?.type, preset: source.value.preset,
+        refImages: info?.takesRefs === false ? [] : refs.items.filter(r => !r.missing).map(r => r.mediaId ? { mediaId: r.mediaId, t: r.t || 0, name: r.name } : { path: r.path, name: r.name }) })).node, checksRow, error],
       right: [sec("Settings", source.node, modelNote, el("div.dim.small", { style: { marginTop: "4px" } }, "Needs an image model: pick one in the Video Generator tab, or a preset saved with one.")),
         sec("Size", size), sec("How many", count), sec("Seed", el("div", { style: { display: "flex", gap: "6px" } }, seedSel, seedIn)),
         sec("When it's ready", el("label.rrow", {}, place, el("span", {}, "Also put it on the timeline at the playhead"))),
@@ -198,6 +200,8 @@ export class GeneratePage {
           el("button.small", { title: "Generations use the RefMods their settings have again", onclick: () => { this.app.armedRefmods = null; this.app.armedRefmodOptions = null; this.renderEmpty(); } }, "Clear"))) : null,
       el("div.gp-acth", { style: { marginTop: "22px" } }, "Settings for generations"),
       el("div.dim.small", { style: { marginBottom: "6px" } }, "Pick a preset to have every generation use it, whatever the Video Generator tab shows (you can still choose per generation)."),
-      source.node));
+      source.node,
+      el("div.gp-acth", { style: { marginTop: "22px" } }, "Generation size"),
+      el("div.gp-gensize", {}, genSizeNode({ app: this.app }))));
   }
 }

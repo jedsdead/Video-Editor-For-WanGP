@@ -83,3 +83,42 @@ def test_copy_failure_refuses_the_block(tmp_path, monkeypatch):
     assert IB.take() == [] and not any((tmp_path / "received").rglob("*.png"))
     monkeypatch.setattr(IB, "RECEIVE_DIR", None)
     assert not IB.keeps_copies()
+
+
+def test_file_mods_and_rows(tmp_path):
+    import json as _json, struct
+    from ve import studio as ST
+    def mod(path, meta):
+        head = _json.dumps({"__metadata__": {"refmod_meta": _json.dumps(meta)}}).encode()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(struct.pack("<Q", len(head)) + head)
+    mod(tmp_path / "chars" / "Mara.safetensors", {"kind": "image", "latent_t": 1, "tags": ["3 img, 0 vid", "with soundtrack"], "description": "Mara"})
+    mod(tmp_path / "Walk.safetensors", {"kind": "video", "latent_t": 9, "tags": ["0 img, 1 vid"]})
+    (tmp_path / "broken.safetensors").write_bytes(b"xx")
+    got = {m["name"]: m for m in ST.file_mods(str(tmp_path))}
+    assert (got["chars/Mara"]["kind"], got["chars/Mara"]["pictures"], got["chars/Mara"]["has_audio"]) == ("image", 3, True)
+    assert got["Walk"]["kind"] == "video" and got["Walk"]["has_audio"] is False
+    assert "broken" in got                                     # listed, with what can be told
+    assert ST.pick_row({"id": "h3:chars/Mara", "strength": 0.8, "send_as": "group", "influence_pct": 70, "label": 2, "audio_label": 1, "use_audio": False, "clean": True}) == \
+        {"mod": "chars/Mara", "strength": 0.8, "as_video": False, "use_audio": False, "send_as": "group", "label": 2, "influence_pct": 70, "clean": True}
+    assert ST.pick_row({"id": "flux:style"}) is None
+    assert ST.pick_row({"mod": "Walk", "as_video": True})["as_video"] is True
+
+
+def test_send_block_with_cast(tmp_path, monkeypatch):
+    sent = tmp_path / "sends"; sent.mkdir()
+    a, b, v = sent / "a.png", sent / "b.png", sent / "v.wav"
+    for f in (a, b, v):
+        f.write_bytes(b"x")
+    monkeypatch.setattr(IB, "RECEIVE_DIR", str(tmp_path / "received"))
+    IB.take()
+    assert IB.CAST_VERSION >= 1
+    rows = json.dumps({"rows": [{"mod": "m1", "strength": 1}, {"mod": "m2", "strength": 1}]})
+    assert IB.send_block("p", 3, refmods=rows, references=[str(a), str(sent / "gone.png"), str(b)], audio=[str(v)],
+                         cast=[{"name": "Ilan", "pictures": [2]}, {"name": "Mara", "kind": "Robot", "pictures": [0, 1, 9], "voice": [0], "refmods": [1, 5]},
+                               {"name": " "}, "junk"], future_option=True)
+    [item] = IB.take()
+    assert [os.path.basename(p) for p in item["references"]] == ["a.png", "b.png"]
+    ilan, mara = item["cast"]
+    assert ilan["pictures"] == [1]                       # b.png, now second (the missing one was left out)
+    assert (mara["kind"], mara["pictures"], mara["voice"], mara["refmods"]) == ("Character", [0], [0], [1])

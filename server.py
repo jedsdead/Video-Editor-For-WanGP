@@ -65,6 +65,8 @@ class EditorService:
         from . import presets as PR
         self.presets = PR.Presets(os.path.join(self.data_root, "presets"))
         self.regen.presets = self.presets
+        from . import castlib as CL
+        self.castlib = CL.CastLibrary(os.path.join(self.data_root, "cast"), RG.extract_frame)
         from . import inbox as IB
         if not IB.RECEIVE_DIR:
             IB.register(receive_dir=os.path.join(self.data_root, "received"))
@@ -482,7 +484,8 @@ def create_app(get_config, host=None):
     @app.get("/api/refmods")
     def refmods_list():
         from . import studio as ST
-        return {"available": ST.available(), "api": ST._api() is not None, "mods": ST.list_mods()}
+        mods = ST.list_mods()          # (without Studio this reads the mod files: once)
+        return {"available": ST.studio() or bool(mods), "studio": ST.studio(), "api": ST._api() is not None, "mods": mods}
 
     @app.get("/api/refmods/thumb")
     def refmods_thumb(id: str, big: int = 0):
@@ -503,6 +506,65 @@ def create_app(get_config, host=None):
         except Exception as error:
             raise HTTPException(400, f"Refmods Studio couldn't build the RefMods: {error}")
 
+    # ------------------------------------------------------------------ the shared cast library
+    @app.get("/api/cast/library")
+    def cast_library():
+        return {"members": service.castlib.list()}
+
+    @app.post("/api/cast/library")
+    def cast_save(payload: dict = Body(...)):
+        member = payload.get("member") or {}
+        ids = [r.get("mediaId") for k in ("pictures", "voice") for r in member.get(k) or [] if isinstance(r, dict)]
+        items = {i: service.registry.get(i) for i in ids if i and service.registry.get(i)}
+        try:
+            return service.castlib.save(member, items)
+        except (OSError, ValueError, RuntimeError) as error:
+            raise HTTPException(400, f"Couldn't save the cast member: {error}")
+
+    @app.post("/api/cast/library/{mid}/load")
+    def cast_load(mid: str):
+        try:
+            r = service.castlib.load(mid, lambda p: service.registry.public(service.registry.register(p)))
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+        return r
+
+    @app.get("/api/cast/library/{mid}/file")
+    def cast_file(mid: str, name: str):
+        try:
+            return FileResponse(service.castlib.file(mid, name), headers={"Cache-Control": "max-age=3600"})
+        except ValueError as error:
+            raise HTTPException(404, str(error))
+
+    @app.delete("/api/cast/library/{mid}")
+    def cast_delete(mid: str):
+        try:
+            service.castlib.delete(mid)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+        return {"ok": True}
+
+    @app.get("/api/cast/promptbuilder")
+    def cast_pb_list():
+        from . import promptbuilder as PB
+        return PB.list_subjects()
+
+    @app.post("/api/cast/promptbuilder/load")
+    def cast_pb_load(payload: dict = Body(...)):
+        from . import promptbuilder as PB
+        try:
+            return {"member": PB.load(payload.get("file"))}
+        except (OSError, ValueError) as error:
+            raise HTTPException(400, str(error))
+
+    @app.get("/api/showrunner/cast/{pid}")
+    def showrunner_cast(pid: str):
+        from . import showrunner as SR
+        try:
+            return SR.read_cast_only(pid, lambda p: service.registry.public(service.registry.register(p)))
+        except (OSError, ValueError) as error:
+            raise HTTPException(400, str(error))
+
     # ------------------------------------------------------------------ Showrunner productions (read only)
     @app.get("/api/showrunner/productions")
     def showrunner_productions():
@@ -521,22 +583,22 @@ def create_app(get_config, host=None):
             raise HTTPException(400, f"Couldn't read the production: {error}")
 
     # ------------------------------------------------------------------ the Prompt Enhancer (WanGP's)
-    @app.get("/api/enhance/status")
+    @app.get("/api/promptenhance/status")
     def enhance_status():
         return service.enhancer.status()
 
-    @app.post("/api/enhance")
+    @app.post("/api/promptenhance")
     def enhance_start(payload: dict = Body(...)):
         try:
             return service.enhancer.start(payload)
         except ValueError as error:
             raise HTTPException(400, str(error))
 
-    @app.get("/api/enhance/{job_id}")
+    @app.get("/api/promptenhance/{job_id}")
     def enhance_poll(job_id: str):
         return service.enhancer.poll(job_id)
 
-    @app.post("/api/enhance/{job_id}/stop")
+    @app.post("/api/promptenhance/{job_id}/stop")
     def enhance_stop(job_id: str):
         return service.enhancer.stop(job_id)
 

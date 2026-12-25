@@ -1,10 +1,19 @@
-"""Bridge to Refmods Studio (and the older Refmods For Wan GP), which run in the same process as the editor.
+"""Bridge to Refmods Studio (and the RefMod plugins it builds on), which run in the same process as the editor.
 
 The editor only picks existing RefMods; making them and the Prompt Builder stay in Studio. It talks to Studio through
 `refmods_studio_api` when Studio provides it (a small stable module: list_mods, thumb, state_rows, version), and until
-then through Studio's own library module. Without either, RefMods simply aren't offered."""
+then through Studio's own library module. Without Studio, the mod files of a RefMod plugin (Refmods For Wan GP and its
+forks keep them in <WanGP>/loras/refmods_plugin/minimax_h3) are listed from their own metadata, and rows are written
+in the same format: each plugin uses the per-mod options it understands."""
 
+import json
+import re
+import os
+import struct
 import sys
+
+# Per-mod options a row can carry (as Refmods Studio's Arm page names them)
+SEND_AS = ("pictures", "sheet", "video", "group")
 
 
 def _api():
@@ -19,13 +28,90 @@ def _library():
     return None
 
 
-def available():
+def files_root():
+    return os.path.join(os.getcwd(), "loras", "refmods_plugin", "minimax_h3")
+
+
+def _file_meta(path):
+    """A mod file's own metadata (the RefMod plugin's "refmod_meta" in the safetensors header), or {}."""
+    try:
+        with open(path, "rb") as handle:
+            size = struct.unpack("<Q", handle.read(8))[0]
+            if size > 50_000_000:
+                return {}
+            head = json.loads(handle.read(size))
+        meta = (head.get("__metadata__") or {}).get("refmod_meta")
+        return json.loads(meta) if isinstance(meta, str) else {}
+    except (OSError, ValueError, struct.error):
+        pass
+    try:
+        with open(os.path.splitext(path)[0] + ".json", "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
+def mod_frames(name, limit=4, root=None):
+    """The pictures a mod file keeps for the text encoder ("enc_0", "enc_1"…: encoded images), as image bytes."""
+    root = root or files_root()
+    path = os.path.join(root, *str(name).replace("\\", "/").split("/")) + ".safetensors"
+    try:
+        with open(path, "rb") as handle:
+            size = struct.unpack("<Q", handle.read(8))[0]
+            if size > 50_000_000:
+                return []
+            head = json.loads(handle.read(size))
+            keys = sorted((k for k in head if re.fullmatch(r"enc_\d+", k)), key=lambda k: int(k[4:]))
+            out = []
+            for k in keys[:max(0, int(limit))]:
+                a, b = head[k]["data_offsets"]
+                handle.seek(8 + size + a)
+                out.append(handle.read(b - a))
+            return out
+    except (OSError, ValueError, KeyError, struct.error):
+        return []
+
+
+def file_mods(root=None):
+    """The RefMod plugin's mods, as list_mods() gives Studio's."""
+    root = root or files_root()
+    out = []
+    if not os.path.isdir(root):
+        return out
+    for folder, _dirs, files in os.walk(root):
+        for f in files:
+            if not f.endswith(".safetensors"):
+                continue
+            rel = os.path.relpath(os.path.join(folder, f), root).replace("\\", "/")[:-len(".safetensors")]
+            meta = _file_meta(os.path.join(folder, f))
+            kind = meta.get("kind") or "image"
+            frames = int(meta.get("latent_t") or 1)
+            tags = " ".join(str(t) for t in meta.get("tags") or [])
+            pictures = None
+            m = re.match(r"(\d+) img", tags)
+            if m:
+                pictures = int(m.group(1))
+            length = "audio" if kind == "audio" else "video" if kind == "video" else (f"{pictures} picture{'s' if pictures != 1 else ''}" if pictures else "pictures")
+            out.append({"id": f"h3:{rel}", "model": "h3", "name": rel, "folder": os.path.dirname(rel), "leaf": os.path.basename(rel),
+                        "kind": kind, "length": length, "pictures": pictures, "frames": frames,
+                        "has_audio": "soundtrack" in tags or kind == "audio", "description": meta.get("description") or "",
+                        "concept": meta.get("concept_type") or "", "packs": [], "usable": True})
+    return sorted(out, key=lambda x: x["name"].lower())
+
+
+def studio():
     return _api() is not None or _library() is not None
+
+
+def available():
+    return studio() or bool(file_mods())
 
 
 def list_mods():
     """[{id, model, name, folder, kind, length, has_audio, description, concept, packs}] or [] without Studio."""
     api = _api()
+    if not studio():
+        return file_mods()
     try:
         items = api.list_mods() if api is not None else (_library().list_items() if _library() is not None else [])
     except Exception as error:
@@ -38,6 +124,10 @@ def list_mods():
 def thumb(mod_id, big=False):
     """JPEG bytes of a mod's preview, or None."""
     api = _api()
+    if not studio():
+        model, _, name = str(mod_id).partition(":")
+        frames = mod_frames(name, 1) if model == "h3" else []
+        return _small_jpeg(frames[0], 512 if big else 160) if frames else None
     try:
         data = api.thumb(mod_id, big) if api is not None else (_library().thumb(mod_id, big) if _library() is not None else None)
     except Exception:
@@ -49,6 +139,36 @@ def thumb(mod_id, big=False):
         except OSError:
             return None
     return data
+
+
+def _small_jpeg(data, edge):
+    try:
+        import io
+        from PIL import Image
+        im = Image.open(io.BytesIO(data)).convert("RGB")
+        im.thumbnail((edge, edge))
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=85)
+        return out.getvalue()
+    except Exception:
+        return None
+
+
+def mod_pictures(name, limit=4):
+    """A mod's pictures as PIL images (from the file itself, else Studio's preview), for the prompt enhancer."""
+    import io
+    from PIL import Image
+    frames = mod_frames(name, limit)
+    if not frames and studio():
+        data = thumb(f"h3:{name}", True)
+        frames = [data] if data else []
+    out = []
+    for f in frames:
+        try:
+            out.append(Image.open(io.BytesIO(f)).convert("RGB"))
+        except Exception:
+            pass
+    return out
 
 
 def state_rows(picks):
@@ -66,16 +186,43 @@ def state_rows(picks):
         if isinstance(value, list):
             return list(value), {}
         return list(value.get("rows") or []), {k: v for k, v in value.items() if k != "rows"}
-    rows = []
-    for p in picks or []:
-        model, _, name = str(p.get("id") or "").partition(":")
-        if model != "h3" or not name or p.get("on") is False:
-            continue
-        try:
-            strength = float(p.get("strength", 1.0))
-        except (TypeError, ValueError):
-            strength = 1.0
-        if strength <= 0:
-            continue
-        rows.append({"mod": name, "strength": strength, "as_video": False, "use_audio": p.get("use_audio", True) is not False})
+    rows = [r for r in (pick_row(p) for p in picks or []) if r]
     return rows, {}
+
+
+def pick_row(pick):
+    """One row from a pick, with the per-mod options it carries (Refmods Studio's own rules, for when it isn't here)."""
+    if not isinstance(pick, dict):
+        return None
+    if pick.get("mod"):
+        model, name = "h3", str(pick["mod"])
+    else:
+        model, _, name = str(pick.get("id") or "").partition(":")
+    if model != "h3" or not name or pick.get("on") is False:
+        return None
+    try:
+        strength = max(0.0, min(2.0, float(pick.get("strength", 1.0))))
+    except (TypeError, ValueError):
+        strength = 1.0
+    if strength <= 0:
+        return None
+    send_as = pick.get("send_as") if pick.get("send_as") in SEND_AS else ("video" if pick.get("as_video") else "pictures")
+    row = {"mod": name, "strength": strength, "as_video": send_as == "video", "use_audio": pick.get("use_audio", True) is not False}
+    if send_as in ("sheet", "group"):
+        row["send_as"] = send_as
+    for key, high in (("label", 20), ("audio_label", 9)):
+        try:
+            n = int(pick.get(key))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= n <= high and (key == "label" or row["use_audio"]):
+            row[key] = n
+    try:
+        influence = max(0, min(100, round(float(pick["influence_pct"]))))
+        if influence < 100:
+            row["influence_pct"] = influence
+    except (KeyError, TypeError, ValueError):
+        pass
+    if pick.get("clean"):
+        row["clean"] = True
+    return row

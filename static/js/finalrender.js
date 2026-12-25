@@ -334,9 +334,11 @@ export function sizeFor(ratio, pixels) {
   return best ? [best.w, best.h] : [GRID * Math.round(ratio * h0 / GRID), GRID * Math.round(h0 / GRID)];
 }
 
-export function genSection(inspector) {
+// The project's generation size: width × height (WanGP's sizes and shapes as presets), passes and the VAE ×2. Shown on
+// the Generate page. onChange() after each change. It keeps itself up to date (undo, another copy of it) while shown.
+export function genSizeNode({ onChange = () => {}, app = null } = {}) {
   const g = () => P().settings.gen || { width: 768, height: 320, phases: 1, vaeX2: false };
-  const change = (label, fn) => { M.edit(label, () => { const v = { ...g() }; fn(v); P().settings.gen = v; }); bus.emit("settings"); };
+  const change = (label, fn) => { M.edit(label, () => { const v = { ...g() }; fn(v); P().settings.gen = v; }); bus.emit("settings"); onChange(); };
   const snap = (v) => Math.max(64, Math.round(v / GRID) * GRID);
   const w = el("input", { type: "number", min: 64, step: GRID, style: { width: "80px" } });
   const h = el("input", { type: "number", min: 64, step: GRID, style: { width: "80px" } });
@@ -374,35 +376,54 @@ export function genSection(inspector) {
       change("Generation size", (v) => { v.width = nw; v.height = nh; });
     } }, label)));
   const aspect = el("span.dim");
-  const sync = () => {
-    const v = g();
-    if (document.activeElement !== w) w.value = v.width ?? "";
-    if (document.activeElement !== h) h.value = v.height ?? "";
-    lock.checked = !!v.lockAspect;
-    const r = v.width / v.height;
-    const named = shapeOf(Math.max(r, 1 / r));
-    aspect.textContent = v.width && v.height ? `${named ? named[0] : `${Math.max(r, 1 / r).toFixed(2)}:1`}${r < 1 && named?.[0] !== "1:1" ? " portrait" : ""} · ${(v.width * v.height / 1e6).toFixed(2)} MP` : "";
-  };
-  {
+  const phases = el("select", { onchange: (e) => change("Generation passes", (v) => { v.phases = +e.target.value; }) },
+    el("option", { value: 1 }, "One phase (fast drafts)"), el("option", { value: 2 }, "Two phases"));
+  const vae = el("input", { type: "checkbox", onchange: (e) => change("Generation VAE ×2", (v) => { v.vaeX2 = e.target.checked; }) });
+  const pickBudget = () => {
     const v = g(), px = (v.width || 768) * (v.height || 320);
     // the smallest group the size fits in, as WanGP groups sizes
     const lw = Math.max(v.width || 0, v.height || 0), lh = Math.min(v.width || 0, v.height || 0);
     const hit = GEN_BUDGETS.find(b => GEN_SHAPES.some(([shape]) => { const [pw, ph] = presetSize(b[0], shape); return pw === lw && ph === lh; }));
     budget.value = (hit || GEN_BUDGETS.find(b => px <= b[1] * 1.005) || GEN_BUDGETS[GEN_BUDGETS.length - 1])[0];
-  }
-  sync();
-  inspector.refreshers.push(sync);
-  const phases = el("select", { onchange: (e) => change("Generation passes", (v) => { v.phases = +e.target.value; }) },
-    el("option", { value: 1, selected: g().phases !== 2 }, "One phase (fast drafts)"), el("option", { value: 2, selected: g().phases === 2 }, "Two phases"));
-  const vae = el("input", { type: "checkbox", checked: !!g().vaeX2, onchange: (e) => change("Generation VAE ×2", (v) => { v.vaeX2 = e.target.checked; }) });
-  const reset = el("button.small", { onclick: async () => { M.edit("Generation size", () => { delete P().settings.gen; }); await ensureGenSettings(); inspector.render(); } }, "From the first clip");
-  inspector.section("Generation",
-    el("div.dim", { style: { fontSize: "12px", marginBottom: "6px" } }, "The size the editor generates at (extend, prepend, new shots and so on). Keep it the same across a project so joins stay latent grade and stretches can be rendered final together."),
+  };
+  const sync = () => {
+    if (!P()) return;
+    const v = g();
+    if (document.activeElement !== w) w.value = v.width ?? "";
+    if (document.activeElement !== h) h.value = v.height ?? "";
+    lock.checked = !!v.lockAspect;
+    phases.value = String(v.phases === 2 ? 2 : 1);
+    vae.checked = !!v.vaeX2;
+    if (document.activeElement !== budget) pickBudget();
+    const r = v.width / v.height;
+    const named = shapeOf(Math.max(r, 1 / r));
+    aspect.textContent = v.width && v.height ? `${named ? named[0] : `${Math.max(r, 1 / r).toFixed(2)}:1`}${r < 1 && named?.[0] !== "1:1" ? " portrait" : ""} · ${(v.width * v.height / 1e6).toFixed(2)} MP${v.vaeX2 ? ` · out ${v.width * 2} × ${v.height * 2}` : ""}` : "";
+  };
+  const reset = el("button.small", { title: "Take the size and passes from the first WanGP clip on the timeline", onclick: async () => { M.edit("Generation size", () => { delete P().settings.gen; }); await ensureGenSettings(); bus.emit("settings"); onChange(); } }, "From the first clip");
+  const node = el("div.gen-size", {},
+    el("div.dim.small", { style: { marginBottom: "6px" } }, "The size every generation in this project runs at (extend, prepend, bridges, new shots…). Keep it the same across a project so joins stay latent grade and stretches can be rendered final together."),
     el("div.field.wide", {}, el("label", {}, "Size"), el("div", { style: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" } }, w, el("span", {}, "×"), h, flip)),
     el("div.field.wide", {}, el("label", {}, ""), aspect),
     el("label.rrow", {}, lock, el("span", {}, "Lock the aspect ratio (changing one side changes the other)")),
     el("div.field.wide", {}, el("label", {}, "Presets"), el("div", { style: { display: "flex", flexDirection: "column", gap: "6px", flex: "1" } }, budget, shapes)),
     el("div.field.wide", {}, el("label", {}, "Passes"), phases),
     el("label.rrow", {}, vae, el("span", {}, "Decode drafts with the H3 VAE ×2")),
-    el("div.btnrow", {}, reset, el("button.small.primary", { onclick: () => openRenderDialog(inspector.app) }, "Render final…")));
+    el("div.btnrow", {}, reset, app ? el("button.small", { title: "Refine draft stretches at twice the size, as Final takes", onclick: () => openRenderDialog(app) }, "Render final…") : null));
+  pickBudget();
+  sync();
+  // kept up to date while it's on the page (an undo, or the size changed elsewhere)
+  const offs = [];
+  const watch = () => { if (!node.isConnected && node.dataset.shown) { offs.forEach(f => f()); return; } if (node.isConnected) node.dataset.shown = "1"; sync(); };
+  offs.push(bus.on("settings", watch), bus.on("project", watch));
+  return node;
+}
+
+// The Inspector's line about it: the size is set on the Generate page now.
+export function genSection(inspector) {
+  const v = P().settings.gen;
+  inspector.section("Generation",
+    el("div.dim", { style: { fontSize: "12px", marginBottom: "6px" } }, v ? `Generations run at ${genLabel(v)}${v.vaeX2 ? ` (out ${v.width * 2} × ${v.height * 2})` : ""}.` : "Generations take their size from the first WanGP clip, until one is set."),
+    el("div.btnrow", {},
+      el("button.small", { title: "The generation size, presets and passes are on the Generate page", onclick: () => inspector.app.setPage("generate") }, "Generation settings…"),
+      el("button.small.primary", { onclick: () => openRenderDialog(inspector.app) }, "Render final…")));
 }

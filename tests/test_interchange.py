@@ -57,3 +57,13 @@ def test_media_timecode_offset():
 def test_xml_markers_at_their_time(tmp_path):
     text, _ = IX.to_xmeml(project(tmp_path))
     assert "<in>60</in>" in text      # 2.5 s at 24 fps
+
+
+def test_collect_includes_block_and_cast_media():
+    from ve import interchange as IX
+    media = {k: {"path": f"/m/{k}"} for k in ("clip", "start", "ref", "voice", "face", "castvoice", "old")}
+    media["gen"] = {"path": "", "generator": True}
+    project = {"media": media, "clips": [{"mediaId": "clip"}, {"mediaId": "gen", "block": {"startImage": {"mediaId": "start"}, "refs": [{"mediaId": "ref"}], "audio": [{"mediaId": "voice"}]}}],
+               "timelines": [{"data": {"clips": [{"mediaId": "old"}]}}],
+               "cast": [{"pictures": [{"mediaId": "face"}], "voice": [{"mediaId": "castvoice"}]}]}
+    assert sorted(IX.used_media_ids(project)) == ["castvoice", "clip", "face", "old", "ref", "start", "voice"]

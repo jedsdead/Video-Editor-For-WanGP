@@ -63,3 +63,24 @@ def test_unknown(tmp_path):
     for pid in ("../etc", "nope"):
         with pytest.raises(ValueError):
             SR.read(pid, lambda p: {"id": p}, root=root)
+
+
+def test_cast_mods():
+    assert SR.mod_rows({"refmod": {"mod": "eliza", "strength": 1, "sheet": True, "use_audio": True},
+                        "refmod_video": {"mod": "olsen", "strength": 0.7, "use_audio": False}}) == [
+        {"mod": "eliza", "strength": 1.0, "as_video": False, "use_audio": True, "send_as": "sheet"},
+        {"mod": "olsen", "strength": 0.7, "as_video": True, "use_audio": False}]
+
+
+def test_cast(tmp_path):
+    root = make(tmp_path)
+    doc_path = root / "p1" / "production.json"
+    doc = json.loads(doc_path.read_text())
+    doc["cast"] = [{"id": "c1", "name": "Eliza", "description": "A woman in red.", "images": ["media/ref.png", {"path": "media/ref.png"}], "voice": "media/song.mp3"},
+                   {"id": "c2", "name": "Bar", "master": "media/missing.png"}]
+    doc["shots"][0]["cast"] = ["c1"]
+    doc_path.write_text(json.dumps(doc))
+    r = SR.read("p1", lambda p: {"id": p.rsplit("/", 1)[-1]}, root=str(root))
+    c1, c2 = r["cast"]
+    assert (c1["desc"], [m["id"] for m in c1["pictures"]], [m["id"] for m in c1["voice"]]) == ("a woman in red.", ["ref.png"], ["song.mp3"])
+    assert c2["pictures"] == [] and r["shots"][0]["cast"] == ["c1"]

@@ -6,6 +6,9 @@ import { state, P, bus } from "./model.js";
 import { api, el, modal, toast, timecode, clamp } from "./util.js";
 import { SettingsSource } from "./genpresets.js";
 import { RefModsField } from "./refmodspick.js";
+import { RefsField, AudioRefsField } from "./imagepick.js";
+import { CastPicker } from "./cast.js";
+import { EnhanceButton } from "./promptenhance.js";
 
 const PREFS = "ve_regen_prefs";
 const loadPrefs = () => { try { return JSON.parse(localStorage.getItem(PREFS) || "{}"); } catch (_) { return {}; } };
@@ -220,6 +223,8 @@ export class RegenJobs {
       }
       if (target) {
         const tid = target.id;
+        // who's in it (the cast picked for the generation), for the Cast panel and later regenerations
+        if (job.request?.cast?.length && placedNew) M.edit("Cast", () => { const c = M.getClip(tid); if (c) c.cast = job.request.cast.slice(); }, { coalesceKey: `xf-${job.id}` });
         // motion context is WanGP's own continuation: placed as it comes, with no dissolve or join match
         const native = job.native || ((job.pins || []).some(p => p.kind === "motion") && !(job.pins || []).some(p => p.place === "after"));
         if (!native) M.edit("Blend the joins", () => this.crossfadeJoins(job, M.getClip(tid)), { coalesceKey: `xf-${job.id}` });
@@ -397,6 +402,12 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
   const refmodsField = new RefModsField(app, { onChange: () => prepare() });
   if (app.armedRefmods) refmodsField.setRows(app.armedRefmods, app.armedRefmodOptions);
   let refmodsRow = null;
+  // reference pictures and voice samples: the shot's own (or the settings'), which can be changed here
+  const refsField = new RefsField(app);
+  const voiceField = new AudioRefsField(app);
+  voiceField.soundtrackOk = false;          // (the shot's sound is the Audio choice below)
+  voiceField.modeSel.style.display = "none";
+  let refsRow = null, voiceRow = null;
   const modelNote = el("div.dim.small");
 
   const seedSel = el("select", {},
@@ -430,6 +441,14 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
   audioNew.input.addEventListener("change", () => { wantAudio = "new"; });
 
   const promptBox = el("textarea.rgprompt", { rows: 12, spellcheck: false });
+  // who's in the shot: as it was made (its pictures, voice and RefMods in their order), or picked again here
+  const castPick = new CastPicker({ refsField, audioField: voiceField, refmodsField, prompt: promptBox,
+    offsets: () => ({ pictureOffset: (startSel.disabled || startSel.value === "none" ? 0 : 1) + (endSel.disabled || endSel.value === "none" ? 0 : 1) }) });
+  if (clip.cast?.length) { castPick.locked = true; castPick.set(clip.cast); }
+  const enhance = new EnhanceButton(promptBox, () => ({ modelType: info?.model?.type, preset: source.value.preset, seconds: mode() === "extend" ? (parseFloat(extra.value) || 2) : (parseFloat(length.value) || shotLen),
+    refImages: info?.capabilities?.refs === false ? [] : refsField.items.filter(r => !r.missing).map(r => r.mediaId ? { mediaId: r.mediaId, t: r.t || 0, name: r.name } : { path: r.path, name: r.name }),
+    startImage: startSel.disabled ? null : frameRef(startSel.value), endImage: endSel.disabled ? null : frameRef(endSel.value),
+    refmods: refmodsField.items.filter(i => i.on && i.strength > 0).map(i => i.row) }));
   const shotsNote = el("div.dim.small");
   const resetPrompt = el("button.small", { onclick: () => { promptBox.value = info?.prompt || ""; } }, "Reset to the shot's prompt");
   const error = el("div.warn");
@@ -439,6 +458,9 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
     el("div.dim", { style: { marginBottom: "8px" } }, `${clip.name || item.name} · source ${range[0].toFixed(2)}s – ${range[1].toFixed(2)}s (${shotLen.toFixed(2)}s)`),
     status.available ? null : el("div.warn", { style: { marginBottom: "8px" } }, status.reason || "Regeneration is unavailable"),
     field("Settings", source.node, modelNote),
+    field("Cast", castPick.node),
+    refsRow = field("References", refsField.node),
+    voiceRow = field("Voice samples", voiceField.node),
     refmodsRow = field("RefMods", refmodsField.node),
     field("Seed", el("div", { style: { display: "flex", gap: "6px", alignItems: "center" } }, seedSel, seedInput), seedNote),
     field("Mode", modeRegen.row, modeExtend.row,
@@ -447,7 +469,7 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
     field("Start image", startSel, startImg),
     field("End image", endSel, endImg),
     field("Audio", audioKeep.row, audioNew.row, audioNote),
-    field("Prompt", promptBox, el("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, resetPrompt, shotsNote)),
+    field("Prompt", promptBox, enhance.node, el("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, resetPrompt, shotsNote)),
     error);
 
   const m = modal({ title: "Regenerate shot", body, buttons: ["spacer", { label: "Cancel" }, { label: "Queue in WanGP", primary: true, id: "btnRegenGo", action: () => { submit(); return false; } }] });
@@ -502,10 +524,16 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
     try {
       const keep = promptBox.value && info && promptBox.value !== info.prompt;   // keep the user's edits
       info = await api("api/regen/prepare", { method: "POST", body: { mediaId: orig.mediaId, range, useCurrent: useCurrent(), preset: source.value.preset, refmods: refmodsField.value, refmodOptions: refmodsField.options, refmodDefaults: refmodsField.defaults } });
-      refmodsField.setSource(info.refmodRows || []);
+      const from = info.clipInputs || !(useCurrent() || source.value.preset) ? "the shot" : source.value.preset ? "the preset" : "the Media Generator";
+      refmodsField.setSource(info.refmodRows || [], from === "the Media Generator" ? "the Media Generator (armed there)" : from);
+      refsField.setSource(info.refs || [], from);
+      voiceField.setSource((info.audioInputs || []).filter(a => a.role !== "soundtrack"));
+      refsRow.hidden = !(info.capabilities?.refs || refsField.items.length);
+      voiceRow.hidden = !(info.capabilities?.audioRefs || voiceField.items.length);
       await refmodsField.ready;
       refmodsRow.hidden = !(refmodsField.available && /minimax_h3/.test(info.model?.type || "")) && !(info.refmodRows || []).length && !refmodsField.edited;
       modelNote.textContent = `Model: ${info.model.name}`;
+      if (info.clipInputs) modelNote.append(el("div.dim.small", {}, "The shot's own reference pictures, voice and RefMods come along (from the clip), whatever the settings' source."));
       for (const r of info.refmods || []) {
         const line = r.status === "relinked" ? `RefMod '${r.mod}' has moved since this clip was made: using ${r.now}.`
           : r.status === "ambiguous" ? `RefMod '${r.mod}' isn't where this clip expects it, and several files have that name (${r.candidates.join(", ")}). Move it back or use the Media Generator settings.`
@@ -537,6 +565,7 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
       project: P().name, clipId: clip.id, mediaId: orig.mediaId, range, useCurrent: useCurrent(), preset: source.value.preset, refmods: refmodsField.value, refmodOptions: refmodsField.options, refmodDefaults: refmodsField.defaults, seed, mode: mode(),
       length: clamp(parseFloat(length.value) || shotLen, 0.1, 60), extra: clamp(parseFloat(extra.value) || 2, 0.5, 30),
       startImage: startSel.disabled ? null : frameRef(startSel.value), endImage: endSel.disabled ? null : frameRef(endSel.value),
+      refImages: refsField.value, audioRefs: voiceField.value,
       audio: audioKeep.input.checked && !audioKeep.input.disabled ? "keep" : "new", prompt: promptBox.value,
     };
     savePrefs({ useCurrent: req.useCurrent, seed: seedChoice === "take" ? "same" : seedChoice, customSeed: seedInput.value, start: startSel.value, end: endSel.value,
@@ -544,6 +573,8 @@ export async function openRegenDialog(app, clipId, preset = "dialog") {
     go.disabled = true;
     try {
       const job = await api("api/regen/submit", { method: "POST", body: req });
+      // who's in it, when the cast was picked again here
+      if (!castPick.locked) M.edit("Cast", () => { const c = M.getClip(clip.id); if (!c) return; if (castPick.value.length) c.cast = castPick.value; else delete c.cast; });
       toast(`Queued in WanGP (seed ${job.seed}). The result arrives as a new take on this clip.`);
       m.close();
       app.regen.poll();

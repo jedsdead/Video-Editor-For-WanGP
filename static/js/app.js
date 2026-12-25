@@ -14,6 +14,7 @@ import { openNormalise, openDuck, audioClipsOf } from "./audiotools.js";
 import { CaptionsPanel } from "./captions.js";
 import { exportInterchange, collectProject, openCollected, importOtio } from "./handoff.js";
 import { openShowrunnerImport, refreshFromShowrunner } from "./showrunner.js";
+import { CastPanel, CastPage } from "./cast.js";
 import { blockDialog, generateBlock, generateAll, stopAll, generatingAll, planFor, openDrift } from "./blocks.js";
 import { MediaBin } from "./mediabin.js";
 import { Inspector } from "./inspector.js";
@@ -872,8 +873,8 @@ function onKey(e) {
   if (ctrl && key.toLowerCase() === "e") { handled(); openExportDialog(app); return; }
   if (ctrl && key.toLowerCase() === "i") { handled(); app.bin.fileInput.click(); return; }
   if (ctrl) return;
-  if (e.shiftKey && !e.altKey && ["Digit4", "Digit5", "Digit6", "Digit7", "Digit8"].includes(e.code)) { handled(); app.setPage({ Digit4: "edit", Digit5: "generate", Digit6: "colour", Digit7: "audio", Digit8: "compress" }[e.code]); return; }
-  if (document.body.dataset.page === "compress" || document.body.dataset.page === "generate") return;   // the timeline's keys don't reach past the Compress page
+  if (e.shiftKey && !e.altKey && ["Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9"].includes(e.code)) { handled(); app.setPage({ Digit4: "edit", Digit5: "generate", Digit6: "colour", Digit7: "audio", Digit8: "compress", Digit9: "cast" }[e.code]); return; }
+  if (["compress", "generate", "cast"].includes(document.body.dataset.page)) return;   // the timeline's keys don't reach past the Compress page
   if (e.altKey && key.toLowerCase() === "x") { handled(); clearInOut(); return; }
   switch (key) {
     case " ": handled(); pb.toggle(); break;
@@ -967,10 +968,15 @@ async function main() {
   droppers(document.body);
   app.spectrum = new SpectrumPanel(app);
   app.captions = new CaptionsPanel(app);
+  app.cast = new CastPanel(app);
+  bus.on("show-panel", (id) => app.docks?.show(id));
   app.compress = new CompressPage(app);
   $("workspace").after(app.compress.node);
   app.genPage = new GeneratePage(app);
   $("workspace").after(app.genPage.node);
+  app.castPage = new CastPage(app);
+  $("workspace").after(app.castPage.node);
+  bus.on("open-cast-page", () => app.castPage.open());
   app.docks = new Docks([
     { id: "media", title: "Media", node: app.bin.node, dock: "left" },
     { id: "effects", title: "Effects", short: "FX", node: app.effects.node, dock: "left" },
@@ -981,14 +987,15 @@ async function main() {
     { id: "mixer", title: "Mixer", node: app.mixer.node, dock: "bottom", onShow: () => { app.mixer.visible = true; }, onHide: () => { app.mixer.visible = false; } },
     { id: "markers", title: "Markers", short: "Marks", node: app.markers.node, dock: "left" },
     { id: "captions", title: "Captions", short: "Subs", node: app.captions.node, dock: "left", onShow: () => app.captions.render() },
+    { id: "cast", title: "Cast", node: app.cast.node, dock: "left", onShow: () => app.cast.render() },
     { id: "shots", title: "Shots", node: app.shots.node, dock: "hidden", onShow: () => app.shots.render() },
     { id: "spectrum", title: "Analyser", node: app.spectrum.node, dock: "hidden", onShow: () => { app.spectrum.visible = true; }, onHide: () => { app.spectrum.visible = false; } },
   ]);
   // pages: Edit / Colour / Audio, each with its own panel layout (Resolve style); the project, viewer and playback stay
   app.setPage = (page) => {
-    if (!["edit", "colour", "audio", "compress", "generate"].includes(page)) page = "edit";
+    if (!["edit", "colour", "audio", "compress", "generate", "cast"].includes(page)) page = "edit";
     document.body.dataset.page = page;
-    if (page === "compress" || page === "generate") app.playback.pause();       // its own page: the editor's panels keep their layout
+    if (page === "compress" || page === "generate" || page === "cast") app.playback.pause();       // its own page: the editor's panels keep their layout
     else app.docks.setPage(page);
     syncLayoutLabel();
     document.querySelectorAll(".page-btn").forEach(b => b.classList.toggle("active", b.dataset.page === page));

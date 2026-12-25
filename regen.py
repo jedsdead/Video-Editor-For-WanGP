@@ -858,6 +858,41 @@ class RegenService:
             raise ValueError("This clip has no WanGP generation settings")
         return self._with_embedded_refs(meta, item)
 
+    def _carry_clip_inputs(self, settings, item, use_current, preset, inline=None):
+        """A regeneration of a clip keeps what the clip was made with: its reference pictures (WanGP embeds them in the
+        file), voice / audio references and RefMods, even when the model and steps come from the Media Generator or a
+        preset (a preset never holds references). The clip's own settings already have them. Returns (settings, carried)."""
+        if not item or not (use_current or preset or inline):
+            return settings, False
+        meta = self._meta(item) or {}
+        if not meta:
+            return settings, False
+        meta = self._with_embedded_refs(meta, item)
+        out, carried = dict(settings), False
+        vpt = str(out.get("video_prompt_type") or "")
+        if meta.get("image_refs") and "I" in str(meta.get("video_prompt_type") or "I"):
+            out["image_refs"] = copy.deepcopy(meta["image_refs"])
+            if "I" not in vpt:
+                out["video_prompt_type"] = vpt + "I"
+            carried = True
+        apt_meta = str(meta.get("audio_prompt_type") or "")
+        apt = str(out.get("audio_prompt_type") or "")
+        if "S" not in apt_meta:                           # (a kept soundtrack is the clip's sound, not a reference)
+            for letter, key in (("A", "audio_guide"), ("B", "audio_guide2"), ("D", "audio_guide3")):
+                if letter in apt_meta and meta.get(key):
+                    out[key] = copy.deepcopy(meta[key])
+                    if letter not in apt:
+                        apt += letter
+                    carried = True
+            out["audio_prompt_type"] = apt
+        rows = refmod_rows(meta)
+        if rows:
+            custom = dict(out.get("custom_settings") or {})
+            custom[REFMOD_SETTING] = ((meta.get("custom_settings") or {}).get(REFMOD_SETTING))
+            out["custom_settings"] = custom
+            carried = True
+        return out, carried
+
     def _with_embedded_refs(self, meta, item):
         """A clip's settings with its reference images: WanGP leaves them out of the settings it writes into a file but
         embeds the pictures themselves (as it does when you load a video's settings back in its page)."""
@@ -1029,7 +1064,10 @@ class RegenService:
         item = self._item(req.get("mediaId"))
         a, b = sorted(float(x) for x in req.get("range"))
         meta = self._meta(item) or {}
-        settings = apply_refmod_pick(self._settings_for(item, bool(req.get("useCurrent")), req.get("preset")), req.get("refmods"), req.get("refmodOptions"), req.get("refmodDefaults"))
+        base, carried = self._settings_for(item, bool(req.get("useCurrent")), req.get("preset")), False
+        if req.get("clipInputs", True) is not False:
+            base, carried = self._carry_clip_inputs(base, item, bool(req.get("useCurrent")), req.get("preset"))
+        settings = apply_refmod_pick(base, req.get("refmods"), req.get("refmodOptions"), req.get("refmodDefaults"))
         settings, refmods = relink_refmods(settings)
         model_type = settings.get("model_type")
         model_def = self.host.model_def(model_type) or {}
@@ -1039,7 +1077,8 @@ class RegenService:
         prompt, shots = shot_prompt(meta.get("prompt") or settings.get("prompt") or "", prompt_fps, a, b, meta.get("sliding_window_overlap") or 0)
         return {"model": {"type": model_type, "name": self.host.model_name(model_type)}, "capabilities": caps,
                 "originalSeed": meta.get("seed"), "prompt": prompt, "shots": shots, "range": [a, b], "sourceFps": source_fps,
-                "minSeconds": caps["framesMinimum"] / caps["fps"], "refmods": refmods, "refmodsArmed": armed_refmods(settings), "refmodRows": refmod_rows(settings), "refs": self._public_refs(settings), "audioInputs": self._public_audio(settings)}
+                "minSeconds": caps["framesMinimum"] / caps["fps"], "refmods": refmods, "refmodsArmed": armed_refmods(settings), "refmodRows": refmod_rows(settings), "refs": self._public_refs(settings), "audioInputs": self._public_audio(settings),
+                "clipInputs": carried}
 
     def _item(self, media_id):
         item = self.registry.get(media_id)
@@ -1057,7 +1096,10 @@ class RegenService:
         item = self._item(req.get("mediaId"))
         a, b = sorted(float(x) for x in req.get("range"))
         meta = self._meta(item) or {}
-        settings = apply_refmod_pick(self._settings_for(item, bool(req.get("useCurrent")), req.get("preset")), req.get("refmods"), req.get("refmodOptions"), req.get("refmodDefaults"))
+        base = self._settings_for(item, bool(req.get("useCurrent")), req.get("preset"))
+        if req.get("clipInputs", True) is not False:
+            base, _ = self._carry_clip_inputs(base, item, bool(req.get("useCurrent")), req.get("preset"))
+        settings = apply_refmod_pick(base, req.get("refmods"), req.get("refmodOptions"), req.get("refmodDefaults"))
         settings, _ = relink_refmods(settings)
         model_type = settings.get("model_type")
         model_def = self.host.model_def(model_type) or {}
@@ -1421,7 +1463,13 @@ class RegenService:
         inline = req.get("inline") if isinstance(req.get("inline"), dict) and not req.get("useCurrent") and not req.get("preset") else None
         if inline:
             source = None          # a Showrunner shot's own settings: nothing to read from a neighbour's file
-        settings = base_settings(self._settings_for(source, bool(req.get("useCurrent")) or source is None, req.get("preset"), inline))
+        base = self._settings_for(source, bool(req.get("useCurrent")) or source is None, req.get("preset"), inline)
+        # regenerating a clip (replace): what it was made with comes along, whatever the settings' source
+        replaced = self.registry.get((req.get("replaceMediaId") or "")) if mode == "replace" else None
+        carried = False
+        if replaced and req.get("clipInputs", True) is not False:
+            base, carried = self._carry_clip_inputs(base, replaced, bool(req.get("useCurrent")) or source is None, req.get("preset"), inline)
+        settings = base_settings(base)
         settings = apply_refmod_pick(settings, req.get("refmods"), req.get("refmodOptions"), req.get("refmodDefaults"))
         settings, refmods = relink_refmods(settings)
         model_type = settings.get("model_type")
@@ -1519,7 +1567,7 @@ class RegenService:
                                                           "note": step_note},
                 "windows": sliding["count"], "windowFrames": sliding["window"],
                 "originalSeed": meta.get("seed"), "prompt": prompt, "shots": shots, "refmods": refmods, "refmodsArmed": armed_refmods(settings), "refmodRows": refmod_rows(settings), "speech": speech, "joinCut": join_cut,
-                "refs": self._public_refs(settings), "audioInputs": self._public_audio(settings),
+                "refs": self._public_refs(settings), "audioInputs": self._public_audio(settings), "clipInputs": carried,
                 "available": ok, "reason": reason, "h3": self.host.h3_status() if hasattr(self.host, "h3_status") else {"installed": False}}
         return info, settings, model_def
 

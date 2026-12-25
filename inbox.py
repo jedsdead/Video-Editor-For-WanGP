@@ -7,7 +7,8 @@ Other plugins can send files in two ways, neither of which needs this plugin's f
 
 Refmods Studio's Prompt Builder (or any plugin) can send a planned shot, and arm RefMods:
 
-    video_editor_inbox.send_block(prompt, seconds=None, name=None, refmods=rows, references=[pictures], audio=[samples])
+    video_editor_inbox.send_block(prompt, seconds=None, name=None, refmods=rows, references=[pictures], audio=[samples],
+                                  cast=[members])   # cast: when video_editor_inbox.CAST_VERSION >= 1 (see send_block)
     video_editor_inbox.send_refmods(state)         # Refmods Studio's custom_settings["h3_refmod_state"] value (or its rows)
 
 or, with no import at all, add file paths to the browser's WanGP state:
@@ -59,12 +60,49 @@ def enqueue(paths, place="bin"):
     return len(items)
 
 
-def _files(paths, exts):
-    out = []
-    for p in [paths] if isinstance(paths, (str, os.PathLike)) else (paths or []):
+def _files(paths, exts, indexed=False):
+    """The paths that exist and are of these kinds. indexed: also {index in the list given: index in the result}."""
+    out, where = [], {}
+    for n, p in enumerate([paths] if isinstance(paths, (str, os.PathLike)) else (paths or [])):
         p = os.path.abspath(str(p))
         if os.path.isfile(p) and os.path.splitext(p)[1].lower() in exts:
+            where[n] = len(out)
             out.append(p)
+    return (out, where) if indexed else out
+
+
+# send_block takes cast= from this version on (a sender checks getattr(video_editor_inbox, "CAST_VERSION", 0) >= 1)
+CAST_VERSION = 1
+CAST_KINDS = ("Character", "Location", "Prop", "Style")
+
+
+def _cast(cast, pic_at, audio_at, rows):
+    """The sent cast, cleaned: [{name, kind, description, definition, pictures, voice, refmods, subject}] with pictures
+    / voice as indexes into the block's kept pictures / samples and refmods as indexes into its rows."""
+    out = []
+    for c in cast if isinstance(cast, (list, tuple)) else []:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "").strip()
+        if not name:
+            continue
+        def idx(key, where, size=None):
+            got = []
+            for i in c.get(key) or []:
+                try:
+                    i = int(i)
+                except (TypeError, ValueError):
+                    continue
+                j = where.get(i) if where is not None else (i if 0 <= i < (size or 0) else None)
+                if j is not None and j not in got:
+                    got.append(j)
+            return got
+        subject = c.get("subject") if isinstance(c.get("subject"), dict) else None
+        out.append({"name": name[:120], "kind": c.get("kind") if c.get("kind") in CAST_KINDS else "Character",
+                    "description": str(c.get("description") or "").strip()[:2000],
+                    "definition": str(c.get("definition") or "").strip()[:4000] or None,
+                    "pictures": idx("pictures", pic_at), "voice": idx("voice", audio_at),
+                    "refmods": idx("refmods", None, len(rows or [])), "subject": subject})
     return out
 
 
@@ -134,12 +172,21 @@ def _keep(paths, stamp=None):
     return out
 
 
-def send_block(prompt, seconds=None, name=None, refmods=None, references=None, audio=None):
+def send_block(prompt, seconds=None, name=None, refmods=None, references=None, audio=None, cast=None, **_later):
     """A planned shot for the editor's timeline (a block): its prompt, length, RefMods (Refmods Studio's
     h3_refmod_state value, or its rows), reference pictures and voice / audio samples (file paths, which must exist).
     The files are copied into the editor's folder before this returns (see keeps_copies()), so the sender may delete
     its own once it returns True; if any copy fails nothing is taken and it returns False. Nothing is generated until
-    the user does so in the editor."""
+    the user does so in the editor.
+
+    cast (CAST_VERSION 1): who's in the shot, in <Subject N> order, each
+        {"name": str, "kind": "Character" | "Location" | "Prop" | "Style", "description": str,
+         "definition": str (optional: the subject_definitions line written for it),
+         "pictures": [index into references], "voice": [index into audio], "refmods": [index into the RefMod rows],
+         "subject": {...} (optional: the sender's own fields for it, kept as they are)}
+    The editor adds each to the project's cast (or updates the member of that name), and the block remembers who's
+    in it. The pictures, samples and rows stay in the block in the order sent, so the prompt's labels stay right.
+    Unknown keyword arguments are ignored, so a newer sender still reaches an older editor."""
     prompt = str(prompt or "").strip()
     if not prompt:
         return False
@@ -149,7 +196,9 @@ def send_block(prompt, seconds=None, name=None, refmods=None, references=None, a
         seconds = None
     rows, options = _state(refmods)
     stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
-    pictures, samples = _files(references, IMAGE_EXTS), _files(audio, AUDIO_EXTS)[:3]
+    (pictures, pic_at), (samples, audio_at) = _files(references, IMAGE_EXTS, True), _files(audio, AUDIO_EXTS, True)
+    samples = samples[:3]
+    audio_at = {k: v for k, v in audio_at.items() if v < 3}
     try:
         kept = _keep(pictures + samples, stamp)
     except CopyFailed as error:
@@ -158,6 +207,9 @@ def send_block(prompt, seconds=None, name=None, refmods=None, references=None, a
     item = {"kind": "block", "prompt": prompt, "seconds": seconds, "name": str(name or "").strip() or None,
             "refmods": rows, "refmodOptions": options or None,
             "references": kept[:len(pictures)], "audio": kept[len(pictures):], "at": time.time()}
+    members = _cast(cast, pic_at, audio_at, rows)
+    if members:
+        item["cast"] = members
     with _lock:
         _queue.append(item)
         del _queue[:-MAX_QUEUE]

@@ -889,10 +889,45 @@ export function deleteTimeline(id) {
 export function allTimelineClips() {
   return [...P().clips, ...(P().timelines || []).flatMap(t => t.data?.clips || [])];
 }
-// Media a timeline needs besides its clips': the start / end images of its blocks.
+// Media a timeline needs besides its clips': the start / end images of its blocks (and their own references and audio),
+// and the project's cast members' pictures and voices.
 export function blockImageIds(clips = allTimelineClips()) {
-  return clips.filter(c => c.block).flatMap(c => [c.block.startImage?.mediaId, c.block.endImage?.mediaId]).filter(Boolean);
+  return [...clips.filter(c => c.block).flatMap(c => [c.block.startImage?.mediaId, c.block.endImage?.mediaId,
+            ...(c.block.refs || []).map(r => r.mediaId), ...(c.block.audio || []).map(r => r.mediaId)]),
+          ...castMediaIds()].filter(Boolean);
 }
+
+// ---- cast: the project's characters (name, description, pictures, voice, RefMods), picked per shot ----
+const CAST_COLORS = ["#8e5ba8", "#3f8aa8", "#a87a3f", "#5f9a4f", "#b0566e", "#5a6fc4", "#9a8a3c", "#4f9a8a"];
+export const castList = () => (P()?.cast || []);
+export const getMember = (id) => castList().find(m => m.id === id) || null;
+export function castMediaIds() {
+  return castList().flatMap(m => [...(m.pictures || []), ...(m.voice || [])].map(r => r.mediaId));
+}
+export function addMember(fields = {}) {
+  P().cast ||= [];
+  const m = { id: uid("cm"), name: "", desc: "", pictures: [], voice: [], refmods: null, refmodOptions: null,
+              source: { kind: "project" }, color: CAST_COLORS[P().cast.length % CAST_COLORS.length], ...fields };
+  P().cast.push(m);
+  return m;
+}
+export function updateMember(id, patch) {
+  const m = getMember(id);
+  if (!m) return null;
+  const changed = Object.keys(patch).some(k => JSON.stringify(m[k] ?? null) !== JSON.stringify(patch[k] ?? null));
+  Object.assign(m, patch);
+  if (changed && m.source && m.source.kind !== "project" && !patch.source) m.edited = true;    // changed here: a refresh reports, doesn't overwrite
+  return m;
+}
+export function removeMember(id) {
+  P().cast = castList().filter(m => m.id !== id);
+  // shots that had them no longer do (every timeline)
+  for (const c of allTimelineClips()) {
+    if (c.block?.cast) c.block.cast = c.block.cast.filter(x => x !== id);
+    if (c.cast) c.cast = c.cast.filter(x => x !== id);
+  }
+}
+export const memberName = (m) => (m?.name || "").trim() || "Unnamed";
 
 // ---- blocks: shots waiting to be generated ----
 // A block is a title clip with a `block` field ({prompt, cont}): it holds a place and a length on a video track, shows
@@ -907,7 +942,7 @@ function slate(prompt, n) {
 export function blocks() {
   return P().clips.filter(c => c.block && trackKind(c.trackId) === "video").sort((a, b) => a.start - b.start || videoTracks().findIndex(t => t.id === a.trackId) - videoTracks().findIndex(t => t.id === b.trackId));
 }
-export function addBlock(trackId, start, { prompt = "", seconds = 5, cont = true, startImage = null, endImage = null, refs = null, audio = null, audioMode = null, refmods = null, refmodOptions = null, name = null } = {}) {
+export function addBlock(trackId, start, { prompt = "", seconds = 5, cont = true, startImage = null, endImage = null, refs = null, audio = null, audioMode = null, refmods = null, refmodOptions = null, name = null, cast = null } = {}) {
   const [clip] = newClipsForMedia(P().media[TITLE_MEDIA.id] || TITLE_MEDIA, trackId, null, snapFrame(Math.max(0, start)));
   clip.out = Math.max(frameDur(), snapFrame(seconds));
   clip.block = { prompt, cont, startImage, endImage };
@@ -917,19 +952,22 @@ export function addBlock(trackId, start, { prompt = "", seconds = 5, cont = true
   if (audio?.length && audioMode) clip.block.audioMode = audioMode;
   if (refmods) clip.block.refmods = refmods;
   if (refmods && refmodOptions) clip.block.refmodOptions = refmodOptions;
+  if (cast?.length) clip.block.cast = cast.slice();
   clip.name = name ? `To generate · ${name}` : "To generate";
   clip.label = clip.label || "purple";
   clip.title = slate(prompt);
   P().clips.push(clip);
   return clip;
 }
-export function updateBlock(id, { prompt, seconds, cont, startImage, endImage, refs, audio, audioMode, refmods, refmodOptions }) {
+export function updateBlock(id, { prompt, seconds, cont, startImage, endImage, refs, audio, audioMode, refmods, refmodOptions, cast, castLocked }) {
   const c = getClip(id);
   if (!c?.block) return;
   // its own references, audio and RefMods: null / empty leaves the generation's settings to decide
   const keep = (key, v) => { if (v === undefined) return; if (v === null || (Array.isArray(v) && !v.length && key !== "refmods")) delete c.block[key]; else c.block[key] = v; };
   keep("refs", refs); keep("audio", audio); keep("audioMode", audio?.length ? audioMode : null);
   keep("refmods", refmods); keep("refmodOptions", refmods ? refmodOptions : null);
+  keep("cast", cast);
+  if (castLocked === true) c.block.castLocked = true; else if (castLocked === false) delete c.block.castLocked;
   if (prompt !== undefined) c.block.prompt = prompt;
   if (cont !== undefined) c.block.cont = cont;
   if (startImage !== undefined) c.block.startImage = startImage;
@@ -1897,6 +1935,7 @@ export function normalizeProject(project) {
   project.settings = { ...base.settings, ...project.settings };
   Object.assign(project.media, generatorMedia());
   project.markers ??= [];
+  project.cast ??= [];
   project.master = { volume: 0, ...(project.master || {}) };
   project.master.fx = mergeFx(project.master.fx);
   for (const t of project.tracks) if (t.kind === "audio") { t.fx = mergeFx(t.fx); t.keys ??= {}; }

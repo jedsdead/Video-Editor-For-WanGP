@@ -5,10 +5,11 @@
 import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
 import { api, el, modal, toast, clamp, debounce, timecode } from "./util.js";
-import { ensureGenSettings, genLabel, genOutput } from "./finalrender.js";
+import { ensureGenSettings, genLabel, genOutput, genSizeNode } from "./finalrender.js";
 import { ImagePick, RefsField, AudioRefsField } from "./imagepick.js";
 import { SettingsSource } from "./genpresets.js";
 import { RefModsField } from "./refmodspick.js";
+import { CastPicker } from "./cast.js";
 import { EnhanceButton } from "./promptenhance.js";
 
 const PREFS = "ve_gen_prefs";
@@ -135,7 +136,8 @@ export async function openGenerate(app, mode, where, preset = {}, opts = {}) {
   const defaultSeconds = fresh ? (s.target ? M.clipDur(s.target) : roomLen && roomLen > 0.5 && roomLen < 30 ? roomLen : prefs.freshSeconds || 5)
     : s.replace ? M.clipDur(s.replace) : gapLen ?? (prefs.newSeconds || 3);
 
-  const gen = await ensureGenSettings();
+  await ensureGenSettings();
+  const curGen = () => P().settings.gen || null;       // (changed on this page too, so read when used)
   let status = { available: false, reason: "Checking…", current: null, h3: {} };
   try { status = await api("api/regen/status"); } catch (_) { /* shown below */ }
 
@@ -202,12 +204,20 @@ export async function openGenerate(app, mode, where, preset = {}, opts = {}) {
   const useInline = () => !!shotSettings && source.value.clip;
   const useClip = () => source.value.clip && !!settingsItem && !shotSettings;
   const modelNote = el("div.dim.small");
-  const sizeSel = el("select", {}, el("option", { value: "project" }, `Project size: ${genLabel(gen)}`), el("option", { value: "clip" }, "The settings' own size"));
-  sizeSel.value = gen && prefs.size !== "clip" ? "project" : "clip";
-  if (!gen) sizeSel.options[0].disabled = true;
+  const sizeSel = el("select", {}, el("option", { value: "project" }, "The project's generation size"), el("option", { value: "clip" }, "The settings' own size"));
+  sizeSel.value = prefs.size !== "clip" ? "project" : "clip";
   const sizeNote = el("div.dim.small");
+  // the project's size, presets and passes, set here (every generation in the project uses them)
+  const genBox = genSizeNode({ app, onChange: () => { syncSize(); prepare(); } });
+  const genWrap = opts.page ? el("div", {}, genBox) : el("details.gen-size-more", {}, el("summary", {}, "Change the project's generation size…"), genBox);
+  const syncSize = () => {
+    const g = curGen();
+    sizeSel.options[0].textContent = g ? `The project's size: ${genLabel(g)}` : "The project's size (not set yet)";
+    genWrap.hidden = sizeSel.value !== "project";
+    updateSizeNote();
+  };
   const updateSizeNote = () => {
-    const out = sizeSel.value === "project" ? genOutput(gen) : null;
+    const out = sizeSel.value === "project" ? genOutput(curGen()) : null;
     const nb = [s.left, s.right].filter(Boolean).map(c => M.mediaOf(c)).filter(Boolean);
     const odd = out && nb.some(i => i.width && (i.width !== out[0] || i.height !== out[1]));
     sizeNote.textContent = odd ? "The clips it joins are a different size, so their frames are pinned from pixels and this stretch can't be rendered final together with them." : "";
@@ -233,6 +243,8 @@ export async function openGenerate(app, mode, where, preset = {}, opts = {}) {
   // a block's own reference pictures and voice samples (sent with it from Refmods Studio's Prompt Builder)
   if (preset.refs?.length) { refsField.items = preset.refs.map(r => ({ ...r })); refsField.edited = true; refsField.render(); }
   if (preset.audio?.length) { audioField.items = preset.audio.map(a => ({ ...a })); audioField.mode = preset.audioMode || "reference"; audioField.edited = true; audioField.render(); }
+  // RefMods a block's cast gave it keep the member they came from (so the Cast picker can swap them)
+  for (const i of refmodsField.items) if (i.row?.cast) { i.cast = i.row.cast; delete i.row.cast; }
   let refmodsRow = null;
   let audioRow = null;
   let refsRow = null;
@@ -252,12 +264,24 @@ export async function openGenerate(app, mode, where, preset = {}, opts = {}) {
     return el("div", {}, startPick ? row("Start", startPick) : null, endPick ? row("End", endPick) : null, imagesNoteEl);
   })() : null;
   const promptBox = el("textarea.rgprompt", { rows: 10, spellcheck: false });
+  // the cast in this shot: their pictures, voices and RefMods go first in the fields
+  const castPick = new CastPicker({ refsField, audioField, refmodsField, prompt: promptBox,
+    offsets: () => ({ pictureOffset: pictures().filter(p => p.kind !== "ref").length }), onChange: () => { refresh(); prepare(); } });
+  if (preset.cast?.length) { castPick.locked = !!preset.castLocked; castPick.set(preset.cast); }
+  // regenerating a clip: who was in it (its pictures, voice and RefMods come with it from the clip, in their order)
+  else if (mode === "replace" && s.replace?.cast?.length) { castPick.locked = true; castPick.set(s.replace.cast); }
   // the Generate page's live parts (the dialog shows the checks too)
   const stripNode = el("div.gp-strip");
   const insertRow = el("div.gp-insert");
   const checksRow = el("div.gp-checks");
   const sentList = el("div.gp-sent");
-  const enhance = new EnhanceButton(promptBox, () => ({ modelType: info?.model?.type, preset: source.value.preset, inline: useInline() ? shotSettings : null, seconds: info?.lengths?.newSeconds ?? (parseFloat(seconds.value) || 0) }));
+  const enhance = new EnhanceButton(promptBox, () => ({ modelType: info?.model?.type, preset: source.value.preset, inline: useInline() ? shotSettings : null, seconds: info?.lengths?.newSeconds ?? (parseFloat(seconds.value) || 0),
+    // what the run will show the model: its pictures (start / end images, references) and RefMods
+    // (the fields show the settings' own until changed, so what they list is what the run sends)
+    refImages: info?.capabilities?.refs === false ? [] : refsField.items.filter(r => !r.missing).map(r => r.mediaId ? { mediaId: r.mediaId, t: r.t || 0, name: r.name } : { path: r.path, name: r.name }),
+    startImage: startPick && !startPick.disabled && info?.capabilities?.start ? startPick.ref : null,
+    endImage: endPick && !endPick.disabled && info?.capabilities?.end ? endPick.ref : null,
+    refmods: refmodsField.items.filter(i => i.on && i.strength > 0).map(i => i.row) }));
   // the pictures the run sends, in WanGP's numbering: the start image, then the end image, then the reference pictures
   function pictures() {
     const caps = info?.capabilities || {};
@@ -375,11 +399,11 @@ export async function openGenerate(app, mode, where, preset = {}, opts = {}) {
     audioRow = section("Voice and audio", audioField.node);
     m = opts.page.mount({
       mode, label: MODE_LABEL[mode], what, strip: stripNode,
-      left: [imagesField ? section(imagesLabel, imagesField) : null, refsRow, audioRow, refmodsRow = section("RefMods", refmodsField.node),
+      left: [section("Cast", castPick.node), imagesField ? section(imagesLabel, imagesField) : null, refsRow, audioRow, refmodsRow = section("RefMods", refmodsField.node),
         el("div.dim.small.gp-hint", {}, "Pictures can come from the media bin, the frame at the playhead, a clip's first or last frame, or a file. A voice sample can be any audio clip or a video's sound.")],
       center: [...warnings, insertRow, promptBox, enhance.node, promptNote, checksRow, joinBox, section("Sound", soundRow), error],
       right: [section("What gets sent", sentList), section("Settings", source.node, modelNote), section(fresh ? "Length" : "New footage", ...lengthParts()),
-        section("Size", sizeSel, sizeNote), section("Seed", ...seedParts()),
+        section("Generation size", sizeSel, sizeNote, genWrap), section("Seed", ...seedParts()),
         fresh ? null : el("details.gp-adv", { open: !!prefs.pageJoinOpen, ontoggle: (e) => savePrefs({ pageJoinOpen: e.target.open }) }, el("summary", {}, "Joins and pinned frames"), ...pinsParts())],
       go,
     });
@@ -391,10 +415,11 @@ export async function openGenerate(app, mode, where, preset = {}, opts = {}) {
       field(fresh ? "Length" : "New footage", ...lengthParts()),
       imagesField ? field(imagesLabel, imagesField) : null,
       field("Settings", source.node, modelNote),
+      field("Cast", castPick.node),
       refsRow = field("References", refsField.node),
       audioRow = field("Audio", audioField.node),
       refmodsRow = field("RefMods", refmodsField.node),
-      field("Size", sizeSel, sizeNote),
+      field("Size", sizeSel, sizeNote, genWrap),
       field("Seed", ...seedParts()),
       field("Prompt", promptBox, enhance.node, promptNote, checksRow, joinBox),
       field("Sound", soundRow),
@@ -454,18 +479,19 @@ export async function openGenerate(app, mode, where, preset = {}, opts = {}) {
     project: P().name, mode, trackId: s.trackId, clipId: s.anchor?.id,
     left: s.left ? { clipId: s.left.id, mediaId: s.left.mediaId, cut: endSource(s.left), pixel: keepCut.checked, audio: carryAudio.checked } : null,
     right: s.right ? { clipId: s.right.id, mediaId: s.right.mediaId, cut: startSource(s.right), pixel: keepCut.checked, audio: carryAudio.checked } : null,
-    replaceId: s.replace?.id || null,
+    replaceId: s.replace?.id || null, replaceMediaId: s.replace?.mediaId || null,
     gap: s.gap ? { start: s.gap.start, end: Number.isFinite(s.gap.end) ? s.gap.end : null } : null,
     window: parseInt(windowSel.value, 10), leaveMode: leaveSel.value, arriveMode: arriveSel.value, crossfade: crossfade.checked, joinMatch: joinMatch.checked, newSeconds: clamp(parseFloat(seconds.value) || 3, 0.2, 120), sliding: slidingAllowed && sliding.checked,
     splitWindows: slidingAllowed && sliding.checked && splitWindows.checked, windowJoin: slidingAllowed && sliding.checked && windowJoin.checked,
     useCurrent: source.value.useCurrent, preset: source.value.preset, inline: useInline() ? shotSettings : null,
     settingsFrom: useInline() ? null : settingsItem?.id || (s.left || s.right)?.mediaId || null, promptRange,
     at: s.at ?? null, targetId: s.target?.id || null,
-    gen: sizeSel.value === "project" ? gen : null,
+    gen: sizeSel.value === "project" ? curGen() : null,
     startImage: startPick && !startPick.disabled ? startPick.value : null,
     endImage: endPick && !endPick.disabled ? endPick.value : null,
     refImages: refsField.value,
     refmods: refmodsField.value, refmodOptions: refmodsField.options, refmodDefaults: refmodsField.defaults,
+    cast: castPick.value.length ? castPick.value : null,
     audioRefs: audioField.value,
     // the prompt as typed: its first shot (a camera cut, or not) decides how the join is made
     prompt: promptEdited ? promptBox.value : null,
@@ -510,9 +536,10 @@ export async function openGenerate(app, mode, where, preset = {}, opts = {}) {
       if (!fresh && info.native) lengthNote.textContent = `${windows > 1 ? `${windows} sliding windows` : "One run"} of ${L.totalSeconds.toFixed(2)}s (${L.total} frames, ${info.native.overlap} of them the overlap with the clip): about ${L.newSeconds.toFixed(2)}s new (the prompt's /duration tags can change that).${L.warn ? ` ⚠ ${L.warn}` : ""}`;
       else if (!fresh) lengthNote.textContent = `${windows > 1 ? `${windows} sliding windows` : "One run"} of ${L.totalSeconds.toFixed(2)}s (${L.total} frames): ${motionPin ? "the join frame + " : L.before ? `${(L.before / info.fps).toFixed(2)}s pinned + ` : ""}${L.newSeconds.toFixed(2)}s new${L.after ? ` + ${(L.after / info.fps).toFixed(2)}s pinned` : ""}. ${L.note}`;
       modelNote.textContent = `Model: ${info.model.name}`;
-      refsField.setSource(info.refs, source.value.preset ? "the preset" : useInline() ? "the shot's settings" : source.value.useCurrent || !(settingsItem || s.left || s.right) ? "the Media Generator" : "the clip's settings");
+      refsField.setSource(info.refs, info.clipInputs ? "the clip being regenerated" : source.value.preset ? "the preset" : useInline() ? "the shot's settings" : source.value.useCurrent || !(settingsItem || s.left || s.right) ? "the Media Generator" : "the clip's settings");
       refsRow.hidden = !(info.capabilities?.refs || (info.refs || []).length || refsField.edited);
-      refmodsField.setSource(info.refmodRows || []);
+      refmodsField.setSource(info.refmodRows || [], info.clipInputs ? "the clip being regenerated" : source.value.preset ? "the preset" : useInline() ? "the shot's settings"
+        : source.value.useCurrent || !(settingsItem || s.left || s.right) ? "the Media Generator (armed there)" : "the clip's settings");
       await refmodsField.ready;
       refmodsRow.hidden = !(refmodsField.available && /minimax_h3/.test(info.model?.type || "")) && !(info.refmodRows || []).length && !refmodsField.edited;
       // audio references / soundtrack: what the settings bring, or a list made here
@@ -552,7 +579,8 @@ export async function openGenerate(app, mode, where, preset = {}, opts = {}) {
     imagesNote();
     go.disabled = !info || !status.available || (!fresh && !status.h3?.installed);
   };
-  sizeSel.addEventListener("change", () => { updateSizeNote(); prepare(); });
+  sizeSel.addEventListener("change", () => { syncSize(); prepare(); });
+  syncSize();
   updateSizeNote();
   for (const c of [windowSel, leaveSel, arriveSel, seconds, keepCut, carryAudio]) c.addEventListener("change", prepare);
   // motion context runs WanGP's sliding windows as its main page does, so the seamless window join doesn't apply

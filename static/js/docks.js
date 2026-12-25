@@ -40,7 +40,7 @@ const ICONS = {
   transitions: "M4 6h7v12H4zM13 6h7v12h-7z", markers: "M6 3v18M6 4h11l-3 4 3 4H6", captions: "M4 6h16v12H4zM7 13h4M13 13h4",
   inspector: "M5 7h14M5 12h14M5 17h9", colour: "M12 3a9 9 0 100 18c1.5 0 2-1 2-2s-1-1.5-1-2.5S14 15 15 15h2a4 4 0 004-4c0-4.4-4-8-9-8zM7.5 11h.01M10 7.5h.01M15 7.5h.01",
   scopes: "M4 19h16M6 16l3-6 3 3 4-8 2 4", mixer: "M7 4v16M12 4v16M17 4v16M5 14h4M10 8h4M15 12h4", shots: "M3 7h5v10H3zM10 7h5v10h-5zM17 7h4v10h-4z",
-  spectrum: "M4 18v-3M8 18V9M12 18V5M16 18v-7M20 18v-4",
+  spectrum: "M4 18v-3M8 18V9M12 18V5M16 18v-7M20 18v-4", cast: "M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20c.6-3.5 3.3-5.5 6.5-5.5s5.9 2 6.5 5.5M16 4.3a3.5 3.5 0 010 6.4M18.5 14.8c1.7.8 2.7 2.7 3 5.2",
 };
 export const panelIcon = (id) => ICONS[id] || "M5 5h14v14H5z";
 const svg = (d) => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.innerHTML = `<path d="${d}"/>`; return s; };
