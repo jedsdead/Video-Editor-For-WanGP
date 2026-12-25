@@ -807,7 +807,7 @@ export function trimLimits(clip, edge, groupIds) {
 // A project can hold several timelines (alternate cuts) sharing its media and settings. The open one lives at the top
 // level of the project, as it always has, so everything else works on it unchanged; the others are kept in
 // project.timelines[].data until they're opened.
-const TIMELINE_KEYS = ["tracks", "clips", "transitions", "markers", "compounds", "master", "magnetic", "snapping", "inPoint", "outPoint", "captionStyle"];
+const TIMELINE_KEYS = ["tracks", "clips", "transitions", "markers", "compounds", "master", "magnetic", "snapping", "inPoint", "outPoint", "captionStyle", "showrunner"];
 function ensureTimelines() {
   const p = P();
   if (!Array.isArray(p.timelines) || !p.timelines.length) { const id = uid("t"); p.timelines = [{ id, name: "Timeline 1" }]; p.activeTimeline = id; }
@@ -907,13 +907,14 @@ function slate(prompt, n) {
 export function blocks() {
   return P().clips.filter(c => c.block && trackKind(c.trackId) === "video").sort((a, b) => a.start - b.start || videoTracks().findIndex(t => t.id === a.trackId) - videoTracks().findIndex(t => t.id === b.trackId));
 }
-export function addBlock(trackId, start, { prompt = "", seconds = 5, cont = true, startImage = null, endImage = null, refs = null, audio = null, refmods = null, refmodOptions = null, name = null } = {}) {
+export function addBlock(trackId, start, { prompt = "", seconds = 5, cont = true, startImage = null, endImage = null, refs = null, audio = null, audioMode = null, refmods = null, refmodOptions = null, name = null } = {}) {
   const [clip] = newClipsForMedia(P().media[TITLE_MEDIA.id] || TITLE_MEDIA, trackId, null, snapFrame(Math.max(0, start)));
   clip.out = Math.max(frameDur(), snapFrame(seconds));
   clip.block = { prompt, cont, startImage, endImage };
   // sent with it (Refmods Studio's Prompt Builder): its own reference pictures, voice samples and RefMods
   if (refs?.length) clip.block.refs = refs;
   if (audio?.length) clip.block.audio = audio;
+  if (audio?.length && audioMode) clip.block.audioMode = audioMode;
   if (refmods) clip.block.refmods = refmods;
   if (refmods && refmodOptions) clip.block.refmodOptions = refmodOptions;
   clip.name = name ? `To generate · ${name}` : "To generate";
@@ -922,9 +923,13 @@ export function addBlock(trackId, start, { prompt = "", seconds = 5, cont = true
   P().clips.push(clip);
   return clip;
 }
-export function updateBlock(id, { prompt, seconds, cont, startImage, endImage }) {
+export function updateBlock(id, { prompt, seconds, cont, startImage, endImage, refs, audio, audioMode, refmods, refmodOptions }) {
   const c = getClip(id);
   if (!c?.block) return;
+  // its own references, audio and RefMods: null / empty leaves the generation's settings to decide
+  const keep = (key, v) => { if (v === undefined) return; if (v === null || (Array.isArray(v) && !v.length && key !== "refmods")) delete c.block[key]; else c.block[key] = v; };
+  keep("refs", refs); keep("audio", audio); keep("audioMode", audio?.length ? audioMode : null);
+  keep("refmods", refmods); keep("refmodOptions", refmods ? refmodOptions : null);
   if (prompt !== undefined) c.block.prompt = prompt;
   if (cont !== undefined) c.block.cont = cont;
   if (startImage !== undefined) c.block.startImage = startImage;
@@ -1438,7 +1443,7 @@ export function originalOf(clip) {
 const alignedPartners = (clip) => partners(clip).filter(p => Math.abs(p.start - clip.start) < 1e-3);
 
 // Add a take to a clip and switch to it. take: {mediaId, length (seconds of usable footage), label, seed, audio: "keep"|"new", jobId}
-export function addTake(clipId, take) {
+export function addTake(clipId, take, { activate = true } = {}) {
   const clip = getClip(clipId);
   if (!clip) return null;
   if (!clip.takes || !clip.takes.length) {
@@ -1450,8 +1455,9 @@ export function addTake(clipId, take) {
   const t0 = take.in || 0;
   const entry = { id: uid("tk"), mediaId: take.mediaId, in: t0, out: t0 + Math.max(frameDur(), take.length), label: take.label || `Take ${clip.takes.length + 1}`,
                   seed: take.seed ?? null, audio: take.audio || "new", jobId: take.jobId || null, created: Date.now() };
+  if (take.sr) entry.sr = take.sr;          // the Showrunner take it is
   clip.takes.push(entry);
-  setTake(clipId, clip.takes.length - 1);
+  if (activate) setTake(clipId, clip.takes.length - 1);
   return entry;
 }
 

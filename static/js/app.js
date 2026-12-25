@@ -13,6 +13,7 @@ import { StatusBar } from "./statusbar.js";
 import { openNormalise, openDuck, audioClipsOf } from "./audiotools.js";
 import { CaptionsPanel } from "./captions.js";
 import { exportInterchange, collectProject, openCollected, importOtio } from "./handoff.js";
+import { openShowrunnerImport, refreshFromShowrunner } from "./showrunner.js";
 import { blockDialog, generateBlock, generateAll, stopAll, generatingAll, planFor, openDrift } from "./blocks.js";
 import { MediaBin } from "./mediabin.js";
 import { Inspector } from "./inspector.js";
@@ -480,6 +481,8 @@ function menuItems(name) {
     { label: "Export EDL (main track)…", action: () => exportInterchange("edl") },
     { label: "Export OpenTimelineIO (.otio)…", title: "For Resolve 18.5 or later, and other editors through OpenTimelineIO", action: () => exportInterchange("otio") },
     { label: "Import OpenTimelineIO (.otio)…", title: "Opens it as a new timeline in this project, its files used where they are", action: importOtio },
+    { label: "Import Showrunner production…", title: "Opens a Showrunner production as a new timeline: its shots, takes, transitions, song, sound, overlays and subtitles", action: openShowrunnerImport },
+    { label: "Refresh from Showrunner", title: "Bring in the production's new takes and shots (your edit here is kept)", disabled: !P().showrunner, action: refreshFromShowrunner },
     { label: "Collect project (ZIP with all media)…", action: async () => { await saveNow(); collectProject(); } },
   ];
   if (name === "edit") return [

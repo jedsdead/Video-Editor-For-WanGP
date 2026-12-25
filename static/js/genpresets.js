@@ -36,8 +36,10 @@ export async function savePresetFromGenerator(status) {
 
 // The picker: a select (clip / Media Generator / presets) with Save and Manage buttons. onChange(value) after a change.
 export class SettingsSource {
-  constructor({ status, clipLabel = null, clipDefault = true, onChange = () => {} }) {
+  constructor({ status, clipLabel = null, clipDefault = true, clipNote = null, prefer = null, onChange = () => {} }) {
+    this.prefer = prefer;
     this.status = status;
+    this.clipNote = clipNote;
     this.clipLabel = clipLabel;
     this.onChange = onChange;
     this.select = el("select.gen-source");
@@ -50,14 +52,14 @@ export class SettingsSource {
         } }, "Save as preset…"),
         el("button.small", { title: "Rename, update or delete presets", onclick: () => openPresetManager(() => this.fill()) }, "Presets…")),
       this.note);
-    this.select.addEventListener("change", () => { saveSource(this.select.value); this.describe(); this.onChange(this.value); });
+    this.select.addEventListener("change", () => { if (!this.prefer) saveSource(this.select.value); this.describe(); this.onChange(this.value); });
     this.clipDefault = clipDefault;
     this.ready = this.fill();
   }
 
   async fill() {
     const list = await presetList();
-    const prev = this.select.value || loadSource();
+    const prev = this.select.value || this.prefer || loadSource();
     this.select.innerHTML = "";
     if (this.clipLabel) this.select.append(el("option", { value: "clip" }, this.clipLabel));
     this.select.append(el("option", { value: "current", disabled: !this.status?.current },
@@ -84,7 +86,7 @@ export class SettingsSource {
     const p = v.startsWith("preset:") ? (this.presets || []).find(x => `preset:${x.id}` === v) : null;
     this.note.textContent = p ? `${summary(p)}. Used whatever the Media Generator shows.`
       : v === "current" ? "The model and settings the Video Generator tab had when you last switched to the editor."
-      : v === "clip" ? "The settings saved in the clip's file (its model, steps, LoRAs, references)." : "";
+      : v === "clip" ? this.clipNote || "The settings saved in the clip's file (its model, steps, LoRAs, references)." : "";
   }
 
   get value() {

@@ -68,6 +68,8 @@ class EditorService:
         from . import inbox as IB
         if not IB.RECEIVE_DIR:
             IB.register(receive_dir=os.path.join(self.data_root, "received"))
+        from . import promptenhance as PE
+        self.enhancer = PE.PromptEnhancer(self.regen.host if host is not None else None, self.regen)
         from . import picgen as PG
         self.pictures = PG.PictureService(self.registry, self.data_root, self.regen.host, self.regen)
         self.compress = CP.CompressService(self.data_root, self.registry, self.temp_dir, R)
@@ -500,6 +502,43 @@ def create_app(get_config, host=None):
             return {"rows": rows, "defaults": options}
         except Exception as error:
             raise HTTPException(400, f"Refmods Studio couldn't build the RefMods: {error}")
+
+    # ------------------------------------------------------------------ Showrunner productions (read only)
+    @app.get("/api/showrunner/productions")
+    def showrunner_productions():
+        from . import showrunner as SR
+        root = SR.productions_root()
+        return {"root": root, "available": os.path.isdir(root), "productions": SR.list_productions(root)}
+
+    @app.get("/api/showrunner/production/{pid}")
+    def showrunner_production(pid: str):
+        from . import showrunner as SR
+        try:
+            return SR.read(pid, lambda p: service.registry.public(service.registry.register(p)))
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+        except OSError as error:
+            raise HTTPException(400, f"Couldn't read the production: {error}")
+
+    # ------------------------------------------------------------------ the Prompt Enhancer (WanGP's)
+    @app.get("/api/enhance/status")
+    def enhance_status():
+        return service.enhancer.status()
+
+    @app.post("/api/enhance")
+    def enhance_start(payload: dict = Body(...)):
+        try:
+            return service.enhancer.start(payload)
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+
+    @app.get("/api/enhance/{job_id}")
+    def enhance_poll(job_id: str):
+        return service.enhancer.poll(job_id)
+
+    @app.post("/api/enhance/{job_id}/stop")
+    def enhance_stop(job_id: str):
+        return service.enhancer.stop(job_id)
 
     # ------------------------------------------------------------------ make a picture (an image model)
     @app.post("/api/picture/prepare")

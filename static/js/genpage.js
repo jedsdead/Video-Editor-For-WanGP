@@ -6,6 +6,7 @@ import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
 import { el, toast, debounce } from "./util.js";
 import { RefsField } from "./imagepick.js";
+import { EnhanceButton } from "./promptenhance.js";
 import { openGenerate, sides, MODE_LABEL } from "./gendialog.js";
 import { SettingsSource } from "./genpresets.js";
 import { api } from "./util.js";
@@ -87,7 +88,7 @@ export class GeneratePage {
     };
     this.mount({ label: "Make a picture", what: "A still from one of WanGP's image models (Flux, Qwen Image, Z-Image…), for start and end images, references or the timeline.",
       strip: el("div"), left: [refsSec, el("div.dim.small.gp-hint", {}, "Models that edit or compose pictures (Qwen Image Edit, Flux Kontext…) take reference pictures: name them in the prompt as <Picture 1>, <Picture 2>…")],
-      center: [prompt, checksRow, error],
+      center: [prompt, new EnhanceButton(prompt, () => ({ modelType: info?.model?.type, preset: source.value.preset })).node, checksRow, error],
       right: [sec("Settings", source.node, modelNote, el("div.dim.small", { style: { marginTop: "4px" } }, "Needs an image model: pick one in the Video Generator tab, or a preset saved with one.")),
         sec("Size", size), sec("How many", count), sec("Seed", el("div", { style: { display: "flex", gap: "6px" } }, seedSel, seedIn)),
         sec("When it's ready", el("label.rrow", {}, place, el("span", {}, "Also put it on the timeline at the playhead"))),

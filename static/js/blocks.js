@@ -6,7 +6,10 @@ import * as M from "./model.js";
 import { state, P, bus } from "./model.js";
 import { el, modal, toast } from "./util.js";
 import { openGenerate, pinProblem } from "./gendialog.js";
-import { ImagePick } from "./imagepick.js";
+import { ImagePick, RefsField, AudioRefsField } from "./imagepick.js";
+import { RefModsField } from "./refmodspick.js";
+import { EnhanceButton } from "./promptenhance.js";
+import { loadSource } from "./genpresets.js";
 
 export function blockDialog(app, { trackId, t, block = null } = {}) {
   const b = block ? M.getClip(block.id) : null;
@@ -22,21 +25,42 @@ export function blockDialog(app, { trackId, t, block = null } = {}) {
   const startRow = el("div.field.wide", {}, el("label", {}, "Start image"), el("div", {}, startPick.node, el("div.dim.small", {}, "Only when it's a new shot (an Extend starts from the clip before).")));
   const syncStart = () => { startRow.style.opacity = cont.checked && b && M.blockLead(b) ? "0.5" : ""; };
   cont.addEventListener("change", syncStart); syncStart();
+  // its own reference pictures, voice / audio samples and RefMods (empty: the generation's settings decide)
+  const refsField = new RefsField(app);
+  if (b?.block.refs?.length) { refsField.items = b.block.refs.map(r => ({ ...r })); refsField.edited = true; }
+  refsField.render();
+  refsField.note.textContent = "";
+  const audioField = new AudioRefsField(app);
+  if (b?.block.audio?.length) { audioField.items = b.block.audio.map(a => ({ ...a })); audioField.mode = b.block.audioMode || "reference"; audioField.edited = true; }
+  audioField.render();
+  const refmodsField = new RefModsField(app);
+  if (b?.block.refmods) refmodsField.setRows(b.block.refmods, b.block.refmodOptions);
+  const refmodsRow = el("div.field.wide", {}, el("label", {}, "RefMods"), el("div", {}, refmodsField.node));
+  refmodsField.ready.then(() => { refmodsRow.hidden = !refmodsField.available && !refmodsField.items.length; });
+  // (the pickers' "put back the settings'" buttons and notes are about one run; a block has its own wording below)
+  for (const x of [refsField.reset, refsField.note, audioField.reset, audioField.note, refmodsField.reset]) x.style.display = "none";
+  const keepNote = (text) => el("div.dim.small", { style: { marginTop: "4px" } }, text);
   modal({ title: b ? "Block to generate" : "Add a block to generate", body: el("div", {},
-      el("div.dim.small", { style: { marginBottom: "8px" } }, "A shot planned here and generated later (right-click it → Generate, or Generate all blocks). It shows as a slate in the viewer and isn't exported. The generation's settings come from the generate dialog as usual."),
+      el("div.dim.small", { style: { marginBottom: "8px" } }, "A shot planned here and generated later (right-click it → Generate, or Generate all blocks). It shows as a slate in the viewer and isn't exported. The generation's settings (model, steps, preset…) come from the Generate page as usual; references, voice and RefMods given here are used for this block."),
       el("div.field.wide", {}, el("label", {}, "Length"), el("div", { style: { display: "flex", gap: "6px", alignItems: "center" } }, secs, el("span.dim", {}, "seconds of new footage"))),
       el("div.field.wide", {}, el("label", {}, "Continue"), el("label", { style: { display: "flex", gap: "6px", alignItems: "center", color: "inherit" } }, cont,
         "Continue out of the clip before it, when it starts where that clip ends (otherwise a new shot)")),
       el("div.field.wide", {}, el("label", {}, "End image"), el("div", {}, endPick.node, el("div.dim.small", {}, "The picture the shot lands on (its last frame). Needs a model that takes end images (H3 FL2VA or Ref2VA)."))),
       startRow,
-      b && (b.block.refs?.length || b.block.audio?.length || b.block.refmods?.length) ? el("div.field.wide", {}, el("label", {}, "Sent with it"),
-        el("div.dim.small", {}, [b.block.refmods?.length ? `RefMods: ${b.block.refmods.map(r => String(r.mod).split("/").pop()).join(", ")}` : null,
-          b.block.refs?.length ? `${b.block.refs.length} reference picture${b.block.refs.length > 1 ? "s" : ""}` : null,
-          b.block.audio?.length ? `${b.block.audio.length} voice / audio sample${b.block.audio.length > 1 ? "s" : ""}` : null].filter(Boolean).join(" · ")
-          + ". Used when it's generated (you can still change them there).")) : null,
-      el("div.field.wide", {}, el("label", {}, "Prompt"), prompt)),
+      el("div.field.wide", {}, el("label", {}, "References"), el("div", {}, refsField.node,
+        keepNote("Pictures for models that take reference images (H3 Ref2VA), named in the prompt as <Picture 1>, <Picture 2>… (after the start and end images). None: the generation's settings decide."))),
+      el("div.field.wide", {}, el("label", {}, "Voice / audio"), el("div", {}, audioField.node,
+        keepNote("Voice samples named in the prompt as <Audio 1>…, or a soundtrack. None: the generation's settings decide."))),
+      refmodsRow,
+      el("div.field.wide", {}, el("label", {}, "Prompt"), el("div", {}, prompt,
+        new EnhanceButton(prompt, () => ({ preset: loadSource().startsWith("preset:") ? loadSource().slice(7) : null, seconds: +secs.value || 5 })).node))),
     buttons: ["spacer", { label: "Cancel" }, { label: b ? "Save" : "Add block", primary: true, action: () => {
-      const v = { prompt: prompt.value, seconds: Math.max(0.5, +secs.value || 5), cont: cont.checked, endImage: endPick.ref, startImage: startPick.ref };
+      const v = { prompt: prompt.value, seconds: Math.max(0.5, +secs.value || 5), cont: cont.checked, endImage: endPick.ref, startImage: startPick.ref,
+        refs: refsField.items.length ? refsField.items.map(r => r.mediaId ? { mediaId: r.mediaId, t: r.t || 0, name: r.name } : { path: r.path, name: r.name }) : null,
+        audio: audioField.items.length ? audioField.items.map(a => a.mediaId ? { mediaId: a.mediaId, name: a.name } : { path: a.path, name: a.name }) : null,
+        audioMode: audioField.items.length ? audioField.mode : null,
+        refmods: refmodsField.edited ? refmodsField.value : (b?.block.refmods ?? null),
+        refmodOptions: refmodsField.edited ? refmodsField.options : (b?.block.refmodOptions ?? null) };
       if (b) M.edit("Edit block", () => M.updateBlock(b.id, v));
       else {
         const gap = M.gapAt(trackId, t);
@@ -66,7 +90,9 @@ export function generateBlock(app, block) {
 // A block's pictures for its generation: the end image always, the start image only for a new shot.
 function blockImages(b, plan) {
   return { endImage: b.block.endImage || null, startImage: plan.mode === "new" ? b.block.startImage || null : null,
-           refs: b.block.refs || null, audio: b.block.audio || null, refmods: b.block.refmods || null, refmodOptions: b.block.refmodOptions || null };
+           refs: b.block.refs || null, audio: b.block.audio || null, audioMode: b.block.audioMode || null,
+           refmods: b.block.refmods ?? null, refmodOptions: b.block.refmodOptions || null,
+           shotSettings: b.block.settings || null };
 }
 
 let running = null;

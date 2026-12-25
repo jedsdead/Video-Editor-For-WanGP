@@ -828,3 +828,11 @@ body[data-page="generate"] #genPage { display: flex; }
 .rm-card-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gp-left .imgpick { flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .gp-left .imgpick select { width: 100%; max-width: 100%; }
+.pe-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+.pe-think { display: flex; gap: 4px; align-items: center; font-size: 12px; color: var(--muted); }
+
+/* Showrunner import */
+.sr-list { display: flex; flex-direction: column; gap: 4px; max-height: 52vh; overflow: auto; min-width: 420px; }
+.sr-row { display: flex; gap: 10px; align-items: flex-start; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.sr-row:hover { background: rgba(255, 255, 255, 0.05); }
+.sr-row input { margin-top: 3px; }

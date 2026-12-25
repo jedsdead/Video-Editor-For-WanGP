@@ -834,7 +834,12 @@ class RegenService:
             out[mid] = diffs
         return out
 
-    def _settings_for(self, item, use_current, preset=None):
+    def _settings_for(self, item, use_current, preset=None, inline=None):
+        if inline and not preset:
+            # settings that came with a block (a Showrunner shot's, its template under the shot's own): used as they are
+            if not inline.get("model_type"):
+                raise ValueError("The block's settings have no model")
+            return copy.deepcopy({k: v for k, v in inline.items() if not str(k).startswith("_")})
         if preset:
             presets = getattr(self, "presets", None)
             if presets is None:
@@ -1413,7 +1418,10 @@ class RegenService:
         meta = (self._meta(source) if source else None) or {}
         # base_settings: without the source's own control video, mask and their letters (a clip made by a masked join
         # carries GVA, which would otherwise read as "uses a control video" and turn the next join's mask off)
-        settings = base_settings(self._settings_for(source, bool(req.get("useCurrent")) or source is None, req.get("preset")))
+        inline = req.get("inline") if isinstance(req.get("inline"), dict) and not req.get("useCurrent") and not req.get("preset") else None
+        if inline:
+            source = None          # a Showrunner shot's own settings: nothing to read from a neighbour's file
+        settings = base_settings(self._settings_for(source, bool(req.get("useCurrent")) or source is None, req.get("preset"), inline))
         settings = apply_refmod_pick(settings, req.get("refmods"), req.get("refmodOptions"), req.get("refmodDefaults"))
         settings, refmods = relink_refmods(settings)
         model_type = settings.get("model_type")
