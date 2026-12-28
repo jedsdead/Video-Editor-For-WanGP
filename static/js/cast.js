@@ -310,14 +310,14 @@ export function mergeShowrunnerCast(res) {
 export async function openImport(app) {
   const pbBox = el("div.cast-lib"), srBox = el("div.cast-lib"), rsBox = el("div.cast-lib");
   modal({ title: "Import cast", body: el("div", {},
-      el("div.gp-sech", {}, "Refmods Studio: mods with a cast"), el("div.dim.small", { style: { margin: "2px 0 6px" } }, "A mod's own cast (set on Studio's Cast tab): the description, and the mod with its saved settings as the member's RefMod."), rsBox,
+      el("div.gp-sech", {}, "Refmods Studio: packs and mods with a cast"), el("div.dim.small", { style: { margin: "2px 0 6px" } }, "A pack (one subject) or a mod with a cast of its own (set on Studio's Cast tab): the description, and its mods with their saved settings as the member's RefMods."), rsBox,
       el("div", { style: { height: "14px" } }),
       el("div.gp-sech", {}, "Prompt Builder's saved subjects"), el("div.dim.small", { style: { margin: "2px 0 6px" } }, "Their description comes over (Prompt Builder keeps no pictures or voice with a subject: add those here)."), pbBox,
       el("div.gp-sech", { style: { marginTop: "14px" } }, "A Showrunner production's cast"), el("div.dim.small", { style: { margin: "2px 0 6px" } }, "Names, pictures, voice and RefMods, without opening the production as a timeline."), srBox),
     buttons: ["spacer", { label: "Close", primary: true }] });
   try {
     const rs = await api("api/cast/studio");
-    if (!rs.available || !rs.mods.length) rsBox.append(el("div.empty-note", {}, rs.available ? "No mod has a cast yet: give one on Refmods Studio's Cast tab." : "Needs Refmods Studio 1.9 or later."));
+    if (!rs.available || !rs.mods.length) rsBox.append(el("div.empty-note", {}, rs.available ? "No pack or mod has a cast yet: give one on Refmods Studio's Cast tab." : "Needs Refmods Studio 1.9 or later."));
     for (const x of rs.mods || []) {
       const have = M.castList().some(m => m.source?.kind === "studio" && m.source.id === x.id);
       const btn = el("button.small", { disabled: have, onclick: async () => {
@@ -327,8 +327,9 @@ export async function openImport(app) {
           btn.disabled = true; btn.textContent = "In project";
         } catch (e) { toast(`Couldn't add ${x.name}: ${e.message}`, "error"); }
       } }, have ? "In project" : "Add");
-      rsBox.append(el("div.cast-row", {}, el("img.cast-face", { src: `api/refmods/thumb?id=${encodeURIComponent(x.id)}`, alt: "", onerror: (e) => { e.target.replaceWith(el("span.cast-face")); } }),
-        el("div.cast-info", {}, el("b", {}, x.name), el("span.dim.small", {}, [x.kind !== "Character" ? x.kind : null, x.desc, `RefMod ${x.mod}`].filter(Boolean).join(" · "))), btn));
+      rsBox.append(el("div.cast-row", {}, x.thumb ? el("img.cast-face", { src: `api/refmods/thumb?id=${encodeURIComponent(x.thumb)}`, alt: "", onerror: (e) => { e.target.replaceWith(el("span.cast-face")); } }) : el("span.cast-face"),
+        el("div.cast-info", {}, el("b", {}, x.name), el("span.dim.small", {}, [x.kind !== "Character" ? x.kind : null, x.desc,
+          x.pack ? `${x.mod} (${x.mods} mod${x.mods === 1 ? "" : "s"})` : `RefMod ${x.mod}`].filter(Boolean).join(" · "))), btn));
     }
   } catch (e) { rsBox.append(el("div.empty-note", {}, `Couldn't read Refmods Studio's mods: ${e.message}`)); }
   try {
@@ -430,7 +431,8 @@ export class CastPage {
           el("button.small", { title: "Members saved from your other projects", onclick: () => openLibrary(app) }, "Library…")),
         el("div.cast-scroll", {}, this.list)),
       this.middle, this.right);
-    for (const name of ["cast", "change"]) bus.on(name, () => { if (this.visible()) this.renderList(); });
+    // (a member added elsewhere, the first one included, is shown when nobody is)
+    for (const name of ["cast", "change"]) bus.on(name, () => { if (this.visible()) this.render(); });
     bus.on("project", () => { if (this.visible()) this.render(true); });
     bus.on("page", (p) => { if (p === "cast") this.render(true); });
   }

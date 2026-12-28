@@ -162,3 +162,16 @@ def test_v1_and_no_cast(monkeypatch):
     ST.state_rows([{"id": "h3:walk", "on": True}])
     assert calls[-1][0]["strength"] == 1.0 and calls[-1][0]["send_as"] == "video"
     assert ST.cast_sections([{"mod": "walk"}]) is None                # version 1 has no cast()
+
+
+def test_packs_v3(monkeypatch):
+    from ve import studio as ST
+    _fake_api(2, [], monkeypatch)
+    assert ST.packs() == []                                         # version 2 has no packs()
+    import sys
+    api = sys.modules["refmods_studio_api"]
+    api.version = 3
+    api.packs = lambda: [{"name": "Mara", "kind": "character", "state_value": json.dumps({"rows": [{"mod": "face"}], "compress": True})}, {"kind": "mixed"}]
+    [pack] = ST.packs()
+    assert ST.pack_state(pack) == ([{"mod": "face"}], {"compress": True})
+    assert ST.pack_state({"state_value": None}) == ([], {})

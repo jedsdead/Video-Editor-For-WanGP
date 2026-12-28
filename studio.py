@@ -21,7 +21,8 @@ def _api():
 
 
 def api_version():
-    """refmods_studio_api's version: 2 (Studio 1.9+) has cast() and each mod's saved settings; 0 without it."""
+    """refmods_studio_api's version: 2 (Studio 1.9) has cast() and each mod's saved settings, 3 (1.9.1) packs(); 0
+    without it."""
     api = _api()
     return int(getattr(api, "version", 1) or 1) if api is not None else 0
 
@@ -263,3 +264,29 @@ def cast_sections(rows, settings=None):
     except Exception as error:
         print(f"[Video Editor] Refmods Studio couldn't write the cast: {error!r}")
         return None
+
+
+def packs():
+    """Refmods Studio's saved packs (API version 3), or []."""
+    api = _api()
+    if api_version() < 3 or not hasattr(api, "packs"):
+        return []
+    try:
+        return [p for p in api.packs() or [] if isinstance(p, dict) and p.get("name")]
+    except Exception as error:
+        print(f"[Video Editor] Couldn't read Refmods Studio's packs: {error!r}")
+        return []
+
+
+def pack_state(pack):
+    """(rows, options) of a pack's switched-on members with the pack's own settings."""
+    import json
+    value = pack.get("state_value")
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            value = None
+    if not isinstance(value, dict):
+        return [], {}
+    return list(value.get("rows") or []), {k: v for k, v in value.items() if k != "rows"}

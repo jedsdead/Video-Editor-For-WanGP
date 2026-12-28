@@ -526,16 +526,40 @@ def create_app(get_config, host=None):
         from . import promptbuilder as PB
         if ST.api_version() < 2:
             return {"available": False, "mods": []}
-        mods = [m for m in ST.list_mods() if m.get("cast")]
-        return {"available": True, "mods": [{"id": m["id"], "name": m["cast"].get("name") or m.get("leaf") or m["name"], "mod": m["name"],
-                                              "kind": m["cast"].get("kind") or "Character", "desc": PB.describe(m["cast"])} for m in mods]}
+        # a pack that isn't "mixed" is one subject (API version 3); a mod with a cast of its own is one too
+        out = []
+        for p in ST.packs():
+            rows, _ = ST.pack_state(p)
+            if p.get("kind") == "mixed" or not rows:
+                continue
+            subject = p.get("subject") or {}
+            out.append({"id": f"pack:{p['name']}", "name": p.get("subject_name") or subject.get("name") or p["name"], "mod": f"pack {p['name']}",
+                        "kind": (subject.get("kind") or str(p.get("kind") or "character")).title(), "pack": True,
+                        "desc": PB.describe(subject) if subject else str(p.get("description") or ""), "mods": len(rows),
+                        "thumb": next((m.get("id") for m in p.get("members") or [] if m.get("on", True) is not False and m.get("role") != "voice"), None)})
+        out += [{"id": m["id"], "name": m["cast"].get("name") or m.get("leaf") or m["name"], "mod": m["name"],
+                 "kind": m["cast"].get("kind") or "Character", "desc": PB.describe(m["cast"]), "thumb": m["id"]}
+                for m in ST.list_mods() if m.get("cast")]
+        return {"available": True, "packs": ST.api_version() >= 3, "mods": out}
 
     @app.post("/api/cast/studio/load")
     def cast_studio_load(payload: dict = Body(...)):
         """A cast member from a mod's own cast: its description, and the mod (with its saved settings) as its RefMod."""
         from . import studio as ST
         from . import promptbuilder as PB
-        mod = next((m for m in ST.list_mods() if m.get("id") == payload.get("id")), None)
+        pid = str(payload.get("id") or "")
+        if pid.startswith("pack:"):
+            pack = next((p for p in ST.packs() if p.get("name") == pid[5:]), None)
+            if not pack:
+                raise HTTPException(400, "That pack isn't in Refmods Studio any more")
+            rows, options = ST.pack_state(pack)
+            subject = pack.get("subject") or {}
+            return {"member": {"name": pack.get("subject_name") or subject.get("name") or pack["name"],
+                               "desc": PB.describe(subject) if subject else str(pack.get("description") or ""),
+                               "kind": (subject.get("kind") or str(pack.get("kind") or "character")).title(),
+                               "pictures": [], "voice": [], "refmods": rows or None, "refmodOptions": options or None,
+                               "source": {"kind": "studio", "id": pid, "title": f"pack {pack['name']}"}, "pb": subject or None}}
+        mod = next((m for m in ST.list_mods() if m.get("id") == pid), None)
         if not mod or not mod.get("cast"):
             raise HTTPException(400, "That mod has no cast any more")
         rows, options = ST.state_rows([{"id": mod["id"], "on": True}])
