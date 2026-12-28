@@ -10,7 +10,7 @@ import { RefsField, AudioRefsField } from "./imagepick.js";
 import { RefModsField } from "./refmodspick.js";
 
 const thumb = (r) => r?.mediaId ? `api/media/${r.mediaId}/frame?t=${(r.t || 0).toFixed(3)}` : "";
-const SOURCE = { showrunner: "Showrunner", promptbuilder: "Prompt Builder", library: "Library", project: "" };
+const SOURCE = { showrunner: "Showrunner", promptbuilder: "Prompt Builder", studio: "Refmods Studio", library: "Library", project: "" };
 
 // ---------------------------------------------------------------- what a set of members gives a shot
 // ids: member ids in pick order. Pictures, voices and RefMods of each, each tagged with the member it came from.
@@ -35,9 +35,9 @@ export function withoutCast(own, castItems) {
 
 // The subject_definitions lines for these members. pictureOffset: pictures counted before the references (a start /
 // end image); audioOffset likewise. Numbers follow castFill's order.
-export function definitionLines(ids, { pictureOffset = 0, audioOffset = 0 } = {}) {
+export function definitionLines(ids, { pictureOffset = 0, audioOffset = 0, subjectOffset = 0 } = {}) {
   const lines = [];
-  let pic = pictureOffset, aud = audioOffset, subject = 0;
+  let pic = pictureOffset, aud = audioOffset, subject = subjectOffset;
   for (const id of ids || []) {
     const m = M.getMember(id);
     if (!m) continue;
@@ -52,6 +52,40 @@ export function definitionLines(ids, { pictureOffset = 0, audioOffset = 0 } = {}
     lines.push(text);
   }
   return lines;
+}
+
+// The prompt with these sections ({name: text}): each replaces the section of that name, else goes in (summary only
+// when the prompt has none: it's the user's). subject_definitions goes first, retention_analysis after it.
+export function withSections(prompt, sections) {
+  const text = String(prompt || "");
+  // the prompt as [preamble, {name, raw}…]: a section runs from its "name:" line to the next one
+  const head = /^([a-z_][a-z0-9_ ]*):[ \t]*$/i;
+  const lines = text.split("\n");
+  const parts = [];
+  let pre = [], cur = null;
+  for (const line of lines) {
+    const m = head.exec(line.trim());
+    if (m) { cur = { name: m[1].toLowerCase(), raw: [line] }; parts.push(cur); }
+    else if (cur) cur.raw.push(line);
+    else pre.push(line);
+  }
+  const block = (name, body) => ({ name, raw: [`${name}:`, ...String(body).trim().split("\n")] });
+  const has = (name) => parts.findIndex(p => p.name === name);
+  for (const [name, body] of Object.entries(sections)) {
+    if (!String(body || "").trim()) continue;
+    const at = has(name);
+    if (at >= 0) { if (name !== "summary") parts[at] = block(name, body); continue; }   // (a summary there is the user's)
+    // where it goes: subject_definitions first, then summary, then retention_analysis
+    const after = { subject_definitions: [], summary: ["subject_definitions"], retention_analysis: ["subject_definitions", "summary"] }[name] || [];
+    const prev = Math.max(-1, ...after.map(has));
+    parts.splice(prev + 1, 0, block(name, body));
+  }
+  const tidy = (raw) => { const r = raw.slice(); while (r.length > 1 && !r[r.length - 1].trim()) r.pop(); return r.join("\n"); };
+  const body = parts.map(p => tidy(p.raw));
+  const preText = pre.join("\n").trim();
+  if (!parts.length) return text;
+  // plain text with no sections: the new ones go first, the text after them
+  return preText ? (parts.every(p => Object.keys(sections).includes(p.name)) ? `${body.join("\n")}\n\n${preText}` : `${preText}\n${body.join("\n")}`) : body.join("\n");
 }
 
 // The prompt with these definitions: they replace a subject_definitions section it has, else go first.
@@ -111,11 +145,26 @@ export class CastPicker {
     this.render();
   }
 
-  addDefinitions() {
+  // The cast's lines, and with Refmods Studio 1.9+ the RefMods' own cast (its subject_definitions, summary and
+  // retention_analysis, numbered as the run numbers them); members without RefMods follow Studio's subjects.
+  async addDefinitions() {
     if (!this.prompt) return;
-    const lines = definitionLines(this.ids, this.offsets());
-    if (!lines.length) { toast("Pick cast members first", "warn"); return; }
-    this.prompt.value = withDefinitions(this.prompt.value, lines);
+    const off = this.offsets() || {};
+    const rows = (this.refmodsField?.items || []).filter(i => i.on && i.strength > 0).map(i => ({ ...i.row, strength: i.strength }));
+    let studio = null;
+    if (rows.length) {
+      try {
+        const refs = (this.refsField?.items || []).filter(r => !r.missing).length;
+        const r = await api("api/refmods/cast", { method: "POST", body: { rows, refs, start: (off.pictureOffset || 0) >= 1, end: (off.pictureOffset || 0) >= 2 } });
+        studio = r.cast || null;
+      } catch (e) { studio = null; }
+    }
+    // members whose RefMods Studio described aren't described twice
+    const ids = studio ? this.ids.filter(id => !(M.getMember(id)?.refmods || []).length) : this.ids;
+    const lines = definitionLines(ids, { ...off, subjectOffset: studio?.subjects || 0 });
+    if (!lines.length && !studio) { toast(rows.length ? "Pick cast members first (or give the RefMods a cast in Refmods Studio)" : "Pick cast members first", "warn"); return; }
+    const defs = [studio?.subject_definitions, lines.join("\n")].filter(x => x && x.trim()).join("\n");
+    this.prompt.value = withSections(this.prompt.value, { subject_definitions: defs, summary: studio?.summary || "", retention_analysis: studio?.retention_analysis || "" });
     this.prompt.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
@@ -134,7 +183,7 @@ export class CastPicker {
         pic ? el("img", { src: pic, alt: "" }) : el("span.cast-dot", { style: { background: m.color || "#666" } }),
         el("span", {}, M.memberName(m)), n >= 0 ? el("span.cast-num", {}, String(n + 1)) : null));
     }
-    this.defBtn.disabled = !this.ids.length || !this.prompt;
+    this.defBtn.disabled = !this.prompt || !(this.ids.length || (this.refmodsField?.items || []).some(i => i.on));
     const picked = this.ids.map(M.getMember).filter(Boolean);
     this.note.textContent = !picked.length ? "" : picked.map((m, i) => `<Subject ${i + 1}> ${M.memberName(m)}`).join(" · ") +
       (this.locked ? ". Their pictures, voices and RefMods stay in the order the prompt was written for (as Prompt Builder sent them, or as the clip was made), so its labels stay right; picking cast here re-orders them."
@@ -259,11 +308,29 @@ export function mergeShowrunnerCast(res) {
 }
 
 export async function openImport(app) {
-  const pbBox = el("div.cast-lib"), srBox = el("div.cast-lib");
+  const pbBox = el("div.cast-lib"), srBox = el("div.cast-lib"), rsBox = el("div.cast-lib");
   modal({ title: "Import cast", body: el("div", {},
+      el("div.gp-sech", {}, "Refmods Studio: mods with a cast"), el("div.dim.small", { style: { margin: "2px 0 6px" } }, "A mod's own cast (set on Studio's Cast tab): the description, and the mod with its saved settings as the member's RefMod."), rsBox,
+      el("div", { style: { height: "14px" } }),
       el("div.gp-sech", {}, "Prompt Builder's saved subjects"), el("div.dim.small", { style: { margin: "2px 0 6px" } }, "Their description comes over (Prompt Builder keeps no pictures or voice with a subject: add those here)."), pbBox,
       el("div.gp-sech", { style: { marginTop: "14px" } }, "A Showrunner production's cast"), el("div.dim.small", { style: { margin: "2px 0 6px" } }, "Names, pictures, voice and RefMods, without opening the production as a timeline."), srBox),
     buttons: ["spacer", { label: "Close", primary: true }] });
+  try {
+    const rs = await api("api/cast/studio");
+    if (!rs.available || !rs.mods.length) rsBox.append(el("div.empty-note", {}, rs.available ? "No mod has a cast yet: give one on Refmods Studio's Cast tab." : "Needs Refmods Studio 1.9 or later."));
+    for (const x of rs.mods || []) {
+      const have = M.castList().some(m => m.source?.kind === "studio" && m.source.id === x.id);
+      const btn = el("button.small", { disabled: have, onclick: async () => {
+        try {
+          const r = await api("api/cast/studio/load", { method: "POST", body: { id: x.id } });
+          M.edit("Add cast member", () => M.addMember(r.member)); bus.emit("cast");
+          btn.disabled = true; btn.textContent = "In project";
+        } catch (e) { toast(`Couldn't add ${x.name}: ${e.message}`, "error"); }
+      } }, have ? "In project" : "Add");
+      rsBox.append(el("div.cast-row", {}, el("img.cast-face", { src: `api/refmods/thumb?id=${encodeURIComponent(x.id)}`, alt: "", onerror: (e) => { e.target.replaceWith(el("span.cast-face")); } }),
+        el("div.cast-info", {}, el("b", {}, x.name), el("span.dim.small", {}, [x.kind !== "Character" ? x.kind : null, x.desc, `RefMod ${x.mod}`].filter(Boolean).join(" · "))), btn));
+    }
+  } catch (e) { rsBox.append(el("div.empty-note", {}, `Couldn't read Refmods Studio's mods: ${e.message}`)); }
   try {
     const pb = await api("api/cast/promptbuilder");
     if (!pb.available || !pb.subjects.length) pbBox.append(el("div.empty-note", {}, pb.available ? "No saved subjects in Prompt Builder." : "Prompt Builder (Refmods Studio) isn't installed, or has no saved subjects."));

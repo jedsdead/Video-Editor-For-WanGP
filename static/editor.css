@@ -899,3 +899,4 @@ body[data-page="cast"] #castPage { display: flex; }
 .gen-size .field.wide > label { min-width: 70px; }
 details.gen-size-more > summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 6px; }
 details.gen-size-more[open] > summary { margin-bottom: 6px; }
+.rm-cast { color: #f5c77a; }

@@ -122,3 +122,43 @@ def test_send_block_with_cast(tmp_path, monkeypatch):
     ilan, mara = item["cast"]
     assert ilan["pictures"] == [1]                       # b.png, now second (the missing one was left out)
     assert (mara["kind"], mara["pictures"], mara["voice"], mara["refmods"]) == ("Character", [0], [0], [1])
+
+
+def _fake_api(version, mods, monkeypatch):
+    import types, sys
+    calls = []
+    api = types.ModuleType("refmods_studio_api")
+    api.version = version
+    api.list_mods = lambda: [dict(m) for m in mods]
+    def state_rows(picks):
+        calls.append([dict(p) for p in picks])
+        return json.dumps({"rows": [{"mod": p["id"].split(":", 1)[1], **{k: v for k, v in p.items() if k not in ("id", "on")}} for p in picks]})
+    api.state_rows = state_rows
+    if version >= 2:
+        api.cast = lambda value, settings=None: calls.append(("cast", value, settings)) or {"subject_definitions": "<Subject 1> is Karina.", "subjects": 1}
+    monkeypatch.setitem(sys.modules, "refmods_studio_api", api)
+    return calls
+
+
+def test_saved_mod_settings_v2(monkeypatch):
+    from ve import studio as ST
+    mods = [{"id": "h3:karina", "name": "karina", "kind": "image", "defaults": {"send_as": "sheet", "strength": 0.8}},
+            {"id": "h3:walk", "name": "walk", "kind": "video", "defaults": None},
+            {"id": "h3:dance", "name": "dance", "kind": "video", "defaults": {"send_as": "pictures"}}]
+    calls = _fake_api(2, mods, monkeypatch)
+    ST.state_rows([{"id": "h3:karina", "on": True}, {"id": "h3:walk", "on": True}, {"id": "h3:dance", "on": True}])
+    karina, walk, dance = calls[-1]
+    assert "strength" not in karina and "send_as" not in karina      # Studio fills them from the mod's saved settings
+    assert walk["send_as"] == "video"                                 # a video mod with nothing saved: as a video
+    assert "send_as" not in dance                                     # what's saved for it wins
+    assert ST.cast_sections([{"mod": "karina"}], {"image_refs": ["a"]})["subjects"] == 1
+    assert calls[-1][2] == {"image_refs": ["a"]}
+    assert ST.cast_sections([{"mod": "karina", "on": False}]) is None
+
+
+def test_v1_and_no_cast(monkeypatch):
+    from ve import studio as ST
+    calls = _fake_api(1, [{"id": "h3:walk", "name": "walk", "kind": "video"}], monkeypatch)
+    ST.state_rows([{"id": "h3:walk", "on": True}])
+    assert calls[-1][0]["strength"] == 1.0 and calls[-1][0]["send_as"] == "video"
+    assert ST.cast_sections([{"mod": "walk"}]) is None                # version 1 has no cast()

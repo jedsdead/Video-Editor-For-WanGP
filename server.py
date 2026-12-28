@@ -506,6 +506,44 @@ def create_app(get_config, host=None):
         except Exception as error:
             raise HTTPException(400, f"Refmods Studio couldn't build the RefMods: {error}")
 
+    @app.post("/api/refmods/cast")
+    def refmods_cast(payload: dict = Body(...)):
+        """Refmods Studio's subject_definitions / summary / retention_analysis for a run's RefMods (Studio 1.9+).
+        payload: rows, and what the run has before them (refs: how many reference pictures, start / end: bool)."""
+        from . import studio as ST
+        refs, start, end = int(payload.get("refs") or 0), bool(payload.get("start")), bool(payload.get("end"))
+        # the generation's own references, as its settings would hold them: the mods' tags are numbered after them
+        settings = {"image_refs": ["ref"] * refs, "video_prompt_type": "I" if refs else "",
+                    "image_start": ["start"] if start else None, "image_end": ["end"] if end else None,
+                    "image_prompt_type": ("S" if start else "") + ("E" if end else "")}
+        got = ST.cast_sections(payload.get("rows") or [], settings)
+        return {"available": ST.api_version() >= 2, "cast": got}
+
+    @app.get("/api/cast/studio")
+    def cast_studio_list():
+        """Refmods Studio's mods that have a cast of their own (Studio 1.9+)."""
+        from . import studio as ST
+        from . import promptbuilder as PB
+        if ST.api_version() < 2:
+            return {"available": False, "mods": []}
+        mods = [m for m in ST.list_mods() if m.get("cast")]
+        return {"available": True, "mods": [{"id": m["id"], "name": m["cast"].get("name") or m.get("leaf") or m["name"], "mod": m["name"],
+                                              "kind": m["cast"].get("kind") or "Character", "desc": PB.describe(m["cast"])} for m in mods]}
+
+    @app.post("/api/cast/studio/load")
+    def cast_studio_load(payload: dict = Body(...)):
+        """A cast member from a mod's own cast: its description, and the mod (with its saved settings) as its RefMod."""
+        from . import studio as ST
+        from . import promptbuilder as PB
+        mod = next((m for m in ST.list_mods() if m.get("id") == payload.get("id")), None)
+        if not mod or not mod.get("cast"):
+            raise HTTPException(400, "That mod has no cast any more")
+        rows, options = ST.state_rows([{"id": mod["id"], "on": True}])
+        c = mod["cast"]
+        return {"member": {"name": c.get("name") or mod.get("leaf") or mod["name"], "desc": PB.describe(c), "kind": c.get("kind") or "Character",
+                           "pictures": [], "voice": [], "refmods": rows or None, "refmodOptions": options or None,
+                           "source": {"kind": "studio", "id": mod["id"], "title": mod["name"]}, "pb": c}}
+
     # ------------------------------------------------------------------ the shared cast library
     @app.get("/api/cast/library")
     def cast_library():

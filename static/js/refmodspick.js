@@ -72,7 +72,7 @@ export class RefModsField {
   async add(mod) {
     let rows = [];
     try {
-      const res = await api("api/refmods/rows", { method: "POST", body: { picks: [{ id: mod.id, strength: 1, on: true, ...(mod.kind === "video" ? { as_video: true, send_as: "video" } : {}) }] } });
+      const res = await api("api/refmods/rows", { method: "POST", body: { picks: [{ id: mod.id, on: true }] } });   // (the mod's saved settings fill the rest: Studio 1.9+)
       rows = res.rows || [];
       if (res.defaults && Object.keys(res.defaults).length) this.defaults = res.defaults;
     }
@@ -168,7 +168,9 @@ export class RefModsField {
         grid.append(el("button.rm-card" + (taken ? ".taken" : ""), { disabled: taken, title: m.description || m.name, onclick: () => { this.add(m); dlg.close(); } },
           el("img", { src: thumbUrl(m.id), alt: "", onerror: (e) => { e.target.replaceWith(el("span.rm-noimg", {}, "RefMod")); } }),
           el("div.rm-card-name", {}, m.leaf || leaf(m.name)),
-          el("div.dim.small", {}, [m.kind, m.length, m.has_audio ? "audio" : null, m.folder || null].filter(Boolean).join(" · "))));
+          el("div.dim.small", {}, [m.kind, m.length, m.has_audio ? "audio" : null, m.folder || null].filter(Boolean).join(" · ")),
+          m.cast ? el("div.small.rm-cast", { title: "Its cast, written into the prompt by Add definitions" }, `${m.cast.kind && m.cast.kind !== "Character" ? m.cast.kind + ": " : ""}${m.cast.name || "cast set"}`) : null,
+          m.defaults ? el("div.dim.small", { title: "Added with the settings saved for it in Refmods Studio" }, `saved: ${[m.defaults.send_as, m.defaults.strength != null ? `strength ${m.defaults.strength}` : null, m.defaults.influence_pct != null ? `${m.defaults.influence_pct}%` : null].filter(Boolean).join(" · ")}`) : null));
       }
       if (!shown.length) grid.append(el("div.dim", {}, mods.length ? "No RefMods match." : "No MiniMax H3 RefMods yet: make them in Refmods Studio or your RefMod plugin."));
     };

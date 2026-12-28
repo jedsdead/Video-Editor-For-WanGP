@@ -20,6 +20,12 @@ def _api():
     return sys.modules.get("refmods_studio_api")
 
 
+def api_version():
+    """refmods_studio_api's version: 2 (Studio 1.9+) has cast() and each mod's saved settings; 0 without it."""
+    api = _api()
+    return int(getattr(api, "version", 1) or 1) if api is not None else 0
+
+
 def _library():
     """Studio's library module, whatever its plugin folder is called (it's loaded as <folder>.refmods.library_service)."""
     for name, module in list(sys.modules.items()):
@@ -117,7 +123,8 @@ def list_mods():
     except Exception as error:
         print(f"[Video Editor] Couldn't read the RefMods library: {error!r}")
         return []
-    keep = ("id", "model", "name", "folder", "leaf", "kind", "length", "has_audio", "description", "concept", "packs", "usable")
+    keep = ("id", "model", "name", "folder", "leaf", "kind", "length", "has_audio", "description", "concept", "packs", "usable",
+            "cast", "defaults")       # (cast, defaults: API version 2)
     return [{k: it.get(k) for k in keep} for it in items or [] if isinstance(it, dict) and it.get("id")]
 
 
@@ -177,6 +184,19 @@ def state_rows(picks):
     picker writes and no options."""
     import json
     api = _api()
+    picks = [dict(p) for p in picks or [] if isinstance(p, dict)]
+    # Studio 1.9+ fills what a pick leaves out from the mod's saved settings; before it (and without Studio) the rest
+    # is sent at full strength. A video mod is sent as a video unless its saved settings say otherwise.
+    v2, info = api_version() >= 2, None
+    for p in picks:
+        if p.get("send_as") is None and p.get("as_video") is None:
+            if info is None:
+                info = {m["id"]: m for m in list_mods()}
+            mod = info.get(p.get("id")) or {}
+            if mod.get("kind") == "video" and not (v2 and (mod.get("defaults") or {}).get("send_as")):
+                p["send_as"], p["as_video"] = "video", True
+        if p.get("strength") is None and not v2:
+            p["strength"] = 1.0
     if api is not None and hasattr(api, "state_rows"):
         value = api.state_rows(picks)
         if value is None:
@@ -226,3 +246,20 @@ def pick_row(pick):
     if pick.get("clean"):
         row["clean"] = True
     return row
+
+
+def cast_sections(rows, settings=None):
+    """Refmods Studio's cast for these RefMod rows (API version 2): {"subject_definitions", "summary",
+    "retention_analysis", "subjects", "text"} written from the mods' and packs' saved cast, numbered after the
+    generation's own references when its settings are given. None without it, or when no mod has a cast."""
+    api = _api()
+    if api_version() < 2 or not hasattr(api, "cast"):
+        return None
+    rows = [r for r in rows or [] if isinstance(r, dict) and r.get("mod") and r.get("on", True) is not False]
+    if not rows:
+        return None
+    try:
+        return api.cast(rows, settings or None)
+    except Exception as error:
+        print(f"[Video Editor] Refmods Studio couldn't write the cast: {error!r}")
+        return None
