@@ -278,87 +278,71 @@ def register(plugin=None, receive_dir=None):
     sys.modules.setdefault("video_editor_inbox", sys.modules[__name__])
 
 
-# Right-click menu on WanGP's own pages: "Video Editor: add to …" on any picture or video WanGP serves. It joins the
-# shared menu saintorphan's plugins use (window.SaintorphanMenu, the "OrphanSuite" menu), with the same API, so with
-# those plugins installed there's one menu with everyone's items; without them the editor sets up the same menu. Shift +
-# right-click keeps the browser's own menu.
+# Shift + right-click menu on WanGP's own pages: "Video Editor: add to …" on any picture or video WanGP serves. A plain
+# right-click keeps the browser's own menu (Loop, Show controls, Save video as…): a page can't add to that menu, so the
+# editor's items live on Shift + right-click instead. The editor's menu is its own, so other plugins' menus (the shared
+# "OrphanSuite" one) are left as they are.
 MENU_JS = r"""
 (function () {
   if (window.__videoEditorMenu) return;
   window.__videoEditorMenu = true;
-  function scaffold() {
-    if (window.SaintorphanMenu) return window.SaintorphanMenu;
-    var M = window.SaintorphanMenu = { items: [], present: {}, _w: {} };
-    M.announce = function (n) { M.present[n] = true; (M._w[n] || []).forEach(function (f) { try { f(); } catch (e) { console.error(e); } }); M._w[n] = []; };
-    M.whenPresent = function (n, cb) { if (M.present[n]) { try { cb(); } catch (e) { console.error(e); } } else { (M._w[n] || (M._w[n] = [])).push(cb); } };
-    M.register = function (match, label, handler) { M.items.push({ match: match, label: label, handler: handler }); };
-    M.srcOf = function (el) {
-      if (!el) return "";
-      var a = el.getAttribute && el.getAttribute("data-media-src"); if (a) return a;
-      if (el.currentSrc || el.src) return el.currentSrc || el.src;
-      var q = el.querySelector && el.querySelector("img,video,source"); return q ? (q.currentSrc || q.src || "") : "";
-    };
-    function hit(match, el) {
-      if (match === "image") return el.closest("img");
-      if (match === "video") return el.closest("video");
-      try { return el.closest(match); } catch (e) { return null; }
-    }
-    function close() { var m = document.getElementById("saintorphan-ctx"); if (m) m.remove(); }
-    function build(x, y, hits) {
-      close();
-      var menu = document.createElement("div"); menu.id = "saintorphan-ctx";
-      menu.style.cssText = "position:fixed;z-index:99999;background:#1f2430;border:1px solid #3a3f4b;border-radius:8px;padding:4px 0;" +
-        "box-shadow:0 6px 24px rgba(0,0,0,.5);min-width:210px;font-family:sans-serif;font-size:13px;color:#e5e7eb;";
-      var ours = hits.every(function (h) { return h.it.owner === "video-editor"; });
-      var h = document.createElement("div"); h.textContent = ours ? "Video Editor" : "OrphanSuite";
-      h.style.cssText = "padding:4px 14px;font-weight:700;color:" + (ours ? "#4d8dff" : "#e83e8c") + ";cursor:default;user-select:none;";
-      menu.appendChild(h);
-      var hr = document.createElement("div"); hr.style.cssText = "height:1px;background:#3a3f4b;margin:4px 0;"; menu.appendChild(hr);
-      hits.forEach(function (hk) {
-        var it = document.createElement("div"); it.textContent = hk.it.label;
-        it.style.cssText = "padding:6px 14px;cursor:pointer;white-space:nowrap;";
-        it.onmouseenter = function () { it.style.background = "#2d3340"; };
-        it.onmouseleave = function () { it.style.background = ""; };
-        it.addEventListener("click", function (ev) { ev.stopPropagation(); close(); try { hk.it.handler(hk.el); } catch (err) { console.error(err); } });
-        menu.appendChild(it);
-      });
-      document.body.appendChild(menu);
-      var r = menu.getBoundingClientRect();
-      if (x + r.width > window.innerWidth) x = window.innerWidth - r.width - 6;
-      if (y + r.height > window.innerHeight) y = window.innerHeight - r.height - 6;
-      menu.style.left = x + "px"; menu.style.top = y + "px";
-    }
-    document.addEventListener("contextmenu", function (e) {
-      if (e.shiftKey) return;
-      var hits = [];
-      M.items.forEach(function (it) { var el = hit(it.match, e.target); if (el) hits.push({ it: it, el: el }); });
-      if (!hits.length) return;
-      e.preventDefault(); build(e.clientX, e.clientY, hits);
-    }, true);
-    document.addEventListener("click", close);
-    document.addEventListener("scroll", close, true);
-    return M;
+  var MATCH = "img[src*='file='],video[src*='file=']";
+  function srcOf(el) {
+    if (!el) return "";
+    var a = el.getAttribute && el.getAttribute("data-media-src"); if (a) return a;
+    if (el.currentSrc || el.src) return el.currentSrc || el.src;
+    var q = el.querySelector && el.querySelector("img,video,source"); return q ? (q.currentSrc || q.src || "") : "";
   }
+  function close() { var m = document.getElementById("video-editor-ctx"); if (m) m.remove(); }
   function note(text, bad) {
     var n = document.createElement("div"); n.textContent = text;
     n.style.cssText = "position:fixed;z-index:99999;right:18px;bottom:18px;padding:9px 14px;border-radius:8px;font:13px sans-serif;" +
       "color:#fff;background:" + (bad ? "#8a2f35" : "#2a4f8f") + ";box-shadow:0 6px 24px rgba(0,0,0,.4)";
     document.body.appendChild(n); setTimeout(function () { n.remove(); }, 3500);
   }
-  function send(place) {
-    return function (el) {
-      var M = window.SaintorphanMenu, src = M.srcOf(el);
-      fetch("/video_editor/api/inbox", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ src: src, place: place }) })
-        .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || r.statusText); return j; }); })
-        .then(function (j) { note(place === "timeline" ? "Added to the Video Editor's timeline: " + j.name : "Added to the Video Editor's media bin: " + j.name); })
-        .catch(function (e) { note("Video Editor: " + e.message, true); });
-    };
+  function send(el, place) {
+    fetch("/video_editor/api/inbox", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ src: srcOf(el), place: place }) })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.detail || r.statusText); return j; }); })
+      .then(function (j) { note(place === "timeline" ? "Added to the Video Editor's timeline: " + j.name : "Added to the Video Editor's media bin: " + j.name); })
+      .catch(function (e) { note("Video Editor: " + e.message, true); });
   }
-  var M = scaffold();
-  var match = "img[src*='file='],video[src*='file=']";
-  var add = function (label, place) { M.register(match, label, send(place)); M.items[M.items.length - 1].owner = "video-editor"; };
-  add("Video Editor: add to the media bin", "bin");
-  add("Video Editor: add to the timeline", "timeline");
-  M.announce("video-editor");
+  function build(x, y, el) {
+    close();
+    var menu = document.createElement("div"); menu.id = "video-editor-ctx";
+    menu.style.cssText = "position:fixed;z-index:99999;background:#1f2430;border:1px solid #3a3f4b;border-radius:8px;padding:4px 0;" +
+      "box-shadow:0 6px 24px rgba(0,0,0,.5);min-width:210px;font-family:sans-serif;font-size:13px;color:#e5e7eb;";
+    var h = document.createElement("div"); h.textContent = "Video Editor";
+    h.style.cssText = "padding:4px 14px;font-weight:700;color:#4d8dff;cursor:default;user-select:none;";
+    menu.appendChild(h);
+    var hr = document.createElement("div"); hr.style.cssText = "height:1px;background:#3a3f4b;margin:4px 0;"; menu.appendChild(hr);
+    [["Add to the media bin", "bin"], ["Add to the timeline", "timeline"]].forEach(function (pair) {
+      var it = document.createElement("div"); it.textContent = pair[0];
+      it.style.cssText = "padding:6px 14px;cursor:pointer;white-space:nowrap;";
+      it.onmouseenter = function () { it.style.background = "#2d3340"; };
+      it.onmouseleave = function () { it.style.background = ""; };
+      it.addEventListener("click", function (ev) { ev.stopPropagation(); close(); send(el, pair[1]); });
+      menu.appendChild(it);
+    });
+    var tip = document.createElement("div"); tip.textContent = "Right-click without Shift for the browser's menu";
+    tip.style.cssText = "padding:4px 14px 2px;color:#8b93a3;font-size:11px;cursor:default;user-select:none;";
+    menu.appendChild(tip);
+    document.body.appendChild(menu);
+    var r = menu.getBoundingClientRect();
+    if (x + r.width > window.innerWidth) x = window.innerWidth - r.width - 6;
+    if (y + r.height > window.innerHeight) y = window.innerHeight - r.height - 6;
+    menu.style.left = x + "px"; menu.style.top = y + "px";
+  }
+  // capture, so it runs before a menu of another plugin's (which leaves Shift + right-click alone)
+  document.addEventListener("contextmenu", function (e) {
+    if (!e.shiftKey) { close(); return; }
+    var el = null;
+    try { el = e.target.closest(MATCH); } catch (err) { el = null; }
+    if (!el) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    build(e.clientX, e.clientY, el);
+  }, true);
+  document.addEventListener("click", close);
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
+  document.addEventListener("scroll", close, true);
 })();
 """

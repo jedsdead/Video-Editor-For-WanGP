@@ -2,7 +2,7 @@
 
 A multi-track video editor that runs as a plugin inside [WanGP](https://github.com/deepbeepmeep/Wan2GP), in its own tab. Cut your generations together, grade them, mix the audio and export, without leaving WanGP.
 
-**Version 5.3.1** · by jedsdeadbaby · MIT licence
+**Version 5.3.2** · by jedsdeadbaby · MIT licence
 
 ![The Edit page: media bin, viewer, inspector and a multi-track timeline](docs/screenshots/edit.png)
 
@@ -259,7 +259,7 @@ There's nothing extra to install, because the plugin uses the FFmpeg, PyTorch an
 
 **Working with WanGP's pages**
 - **Send to the Video Generator** (right-click a video clip, or Edit → Send the frame at the playhead): the clip's first or last frame as the Media Generator's **start image** or **end image**, the frame at the playhead (as it looks in the viewer: every track, graded) as a start, end or **injected frame** (at a frame number you choose, counted from the in point; for models with Inject Frames, such as H3), or the clip itself, trimmed and graded with its sound, as the **source video** WanGP continues. WanGP's form is filled in and its tab opens; only what the current model takes is offered. Frames and clips are saved in `video_editor/sent` in WanGP's outputs.
-- **Right-click on WanGP's pages:** any picture or video WanGP shows (its gallery, other plugins' pages) gets **Video Editor: add to the media bin** and **add to the timeline**. It joins the shared right-click menu that saintorphan's plugins (ImageSuite, Replicant...) use, so with those installed there's one menu; Shift + right-click keeps the browser's own menu.
+- **Shift + right-click on WanGP's pages:** any picture or video WanGP shows (its gallery, other plugins' pages) gets **Add to the media bin** and **Add to the timeline**. A plain right-click keeps the browser's own menu (Loop, Show controls, Save video as…), which a page can't add to.
 - **For plugin authors:** other plugins can hand files to the editor with `import video_editor_inbox; video_editor_inbox.enqueue(paths, place="bin")` (or `place="timeline"`), a planned shot with `video_editor_inbox.send_block(prompt, seconds=None, name=None, refmods=rows, references=[pictures], audio=[samples])`, and RefMods with `video_editor_inbox.send_refmods(rows)` (rows as in Refmods Studio's `h3_refmod_state`), or with no import at all by appending paths to `state["video_editor_inbox"]` (picked up when the editor's tab opens). Files are used where they are.
 
 ## Using it
