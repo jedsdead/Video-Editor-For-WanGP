@@ -2,7 +2,7 @@
 
 A multi-track video editor that runs as a plugin inside [WanGP](https://github.com/deepbeepmeep/Wan2GP), in its own tab. Cut your generations together, grade them, mix the audio and export, without leaving WanGP.
 
-**Version 5.3.2** · by jedsdeadbaby · MIT licence
+**Version 5.3.3** · by jedsdeadbaby · MIT licence
 
 ![The Edit page: media bin, viewer, inspector and a multi-track timeline](docs/screenshots/edit.png)
 
@@ -192,7 +192,7 @@ A multi-track video editor that runs as a plugin inside [WanGP](https://github.c
 
 **WanGP integration**
 - Browse WanGP's output folders and import files in place, with nothing copied.
-- **Missing files:** files that are moved, renamed or deleted (even while the editor is open) show as missing, with a banner in the Media panel. **Locate…** points one at its new place, keeping every clip, grade and take that uses it; files with the same names in the folder it's in are relinked too. Right-click → **Relink to another file…** swaps a file for another (it warns when the length differs).
+- **Missing files:** files that are moved, renamed or deleted (even while the editor is open) show as missing, with a banner in the Media panel. **Auto-locate** finds them by themselves: it looks for each file's name on the other drives (a drive letter that changed), around where it was (a renamed or moved folder), beside the project's other files, in WanGP's outputs, the editor's and Showrunner's folders, and your Videos, Downloads, Desktop and Pictures folders, and when several files share the name it takes the one whose size or length fits. **Locate…** points one at its new place by hand, keeping every clip, grade and take that uses it; files with the same names in the folder it's in are relinked too. Right-click → **Relink to another file…** swaps a file for another (it warns when the length differs).
 - Clips that WanGP generated show their prompt, seed and settings in the Inspector, and after shot detection, each shot's own text.
 
 **Export**

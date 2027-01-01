@@ -159,6 +159,47 @@ def create_app(get_config, host=None):
                     warnings.append(f"{it['name']}: {error}")
         return {"media": relinked, "warnings": warnings, "notFound": [it["name"] for n, its in wanted.items() if n not in found for it in its]}
 
+    @app.post("/api/media/autolocate")
+    def media_autolocate(payload: dict = Body(...)):
+        """Find missing files by themselves: {items: [{id, name, path, kind, duration}], present: [paths of the project's
+        other files]}. Relinks each one found (see autolocate.py for where it looks)."""
+        from . import autolocate as AL
+        items = [it for it in payload.get("items") or [] if it.get("id")]
+        for it in items:
+            known = service.registry.get(it["id"]) or {}
+            it.setdefault("path", known.get("path"))
+            it["file"] = os.path.basename(it.get("path") or "") or it.get("name") or ""
+            if known.get("size"):
+                it["size"] = known["size"]
+        wanted = {}
+        for it in items:
+            if it["file"]:
+                wanted.setdefault(it["file"].lower(), []).append(it)
+        extra = [service.save_path, service.data_root]
+        try:
+            from . import showrunner as SR
+            extra.append(SR.productions_root())
+        except Exception:
+            pass
+        roots = AL.candidate_roots([it.get("path") or "" for it in items], payload.get("present") or [], extra)
+        found = AL.search(set(wanted), roots, seconds=float(payload.get("seconds") or 20))
+        relinked, warnings = [], []
+        for name, its in wanted.items():
+            paths = found.get(name) or []
+            if not paths:
+                continue
+            for it in its:
+                path = AL.best(paths, it, M.probe)
+                try:
+                    item, warning = service.registry.relink(it["id"], path, it)
+                    relinked.append(service.registry.public(item))
+                    if warning:
+                        warnings.append(warning)
+                except Exception as error:
+                    warnings.append(f"{it['file']}: {error}")
+        done = {m["id"] for m in relinked}
+        return {"media": relinked, "warnings": warnings, "notFound": [it["name"] for it in items if it["id"] not in done], "searched": len(roots)}
+
     @app.get("/api/browse")
     def browse(path: str = ""):
         path = os.path.abspath(path or service.save_path)

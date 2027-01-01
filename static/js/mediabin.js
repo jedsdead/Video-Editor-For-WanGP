@@ -44,6 +44,7 @@ export class MediaBin {
     this.missingBar.hidden = !missing.length;
     this.missingBar.innerHTML = "";
     if (missing.length) this.missingBar.append(el("span", {}, `${missing.length} file${missing.length > 1 ? "s" : ""} missing`),
+      el("button.small.primary", { onclick: () => this.autoLocate(), title: "Look for them by name: on other drives, around where they were, beside the project's other files, in WanGP's outputs and your Videos, Downloads and Desktop folders" }, "Auto-locate"),
       el("button.small", { onclick: () => this.locate(missing[0]), title: "Find the first missing file; the others are then looked for in the same folder" }, "Locate…"));
   }
 
@@ -121,6 +122,7 @@ export class MediaBin {
         { label: "Clear out point", disabled: item.markOut == null, action: () => clearMediaMarks(item.id, "out") },
         "-"] : []),
       { label: "Copy file path", action: () => navigator.clipboard?.writeText(item.path).then(() => toast("Path copied")) },
+      item.missing ? { label: "Auto-locate", title: "Look for it by name in the likely places", action: () => this.autoLocate(item) } : null,
       { label: item.missing ? "Locate missing file…" : "Relink to another file…", title: "Point this media (and every clip using it) at a file in another place", action: () => this.locate(item) },
       { label: used ? "Remove from project (in use)" : "Remove from project", disabled: used,
         action: () => M.edit("Remove media", () => { delete P().media[item.id]; bus.emit("media"); }) },
@@ -233,6 +235,30 @@ export class MediaBin {
       bus.emit("media");
       bus.emit("change");
     } catch (_) { /* offline */ }
+  }
+
+  // Find every missing file by itself (see autolocate.py for where it looks); the ones it can't find can still be
+  // located by hand.
+  async autoLocate(only = null) {
+    const missing = (only ? [only] : this.items().filter(i => i.missing));
+    if (!missing.length || this.locating) return;
+    this.locating = true;
+    const btn = this.missingBar.querySelector("button.primary");
+    if (btn) { btn.disabled = true; btn.textContent = "Looking…"; }
+    toast(`Looking for ${missing.length} missing file${missing.length > 1 ? "s" : ""}…`, "info", 3000);
+    try {
+      const present = this.items().filter(i => !i.missing && i.path).map(i => i.path).slice(0, 200);
+      const r = await api("api/media/autolocate", { method: "POST", body: { items: missing.map(i => ({ id: i.id, name: i.name, path: i.path, kind: i.kind, duration: i.duration })), present } });
+      if (r.media.length) M.edit("Relink media", () => { for (const m of r.media) P().media[m.id] = { ...P().media[m.id], ...m, missing: false }; });
+      this.render(); bus.emit("media"); bus.emit("change");
+      this.app.playback.dirty = true;
+      const left = this.items().filter(i => i.missing).length;
+      const found = r.media.length;
+      toast(found ? `Found ${found} of ${missing.length}${left ? `; ${left} still missing: use Locate… for ${left > 1 ? "those" : "it"}` : ""}${r.warnings.length ? `. ${r.warnings.join(" · ")}` : ""}`
+                  : `Couldn't find ${missing.length > 1 ? "them" : "it"} (looked in ${r.searched} folder${r.searched === 1 ? "" : "s"}): use Locate… to point at ${missing.length > 1 ? "one; the others are looked for beside it" : "it"}`,
+            found && !r.warnings.length ? "info" : "warn", 9000);
+    } catch (e) { toast(`Auto-locate didn't work: ${e.message}`, "error", 6000); }
+    finally { this.locating = false; this.render(); }
   }
 
   // ---------------------------------------------------------------- server file browser
